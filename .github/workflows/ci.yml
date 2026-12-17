@@ -1,0 +1,21 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: pytest -q
+      - name: catalog matches the pinned demo flag config
+        run: nightshift chaos validate --flag-config tests/fixtures/demo.flagd.3.2.0.json
+      - name: shell scripts parse
+        run: for f in infra/scripts/*.sh; do bash -n "$f"; done

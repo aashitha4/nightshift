@@ -1,0 +1,119 @@
+"""Baseline health: is the shop healthy enough to start (or end) an episode?
+
+Uses the span metrics the demo's own Grafana dashboards query (traces_span_metrics_*), so the
+thresholds mean the same thing as the panels you look at.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from importlib import resources
+from pathlib import Path
+from typing import Any, Protocol
+
+import httpx
+import yaml
+
+from .backends import BackendError
+
+
+@dataclass
+class ServiceHealth:
+    service: str
+    error_ratio: float | None
+    p95_ms: float | None
+    problems: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.problems
+
+
+@dataclass
+class HealthReport:
+    services: list[ServiceHealth]
+
+    @property
+    def ok(self) -> bool:
+        return all(s.ok for s in self.services)
+
+    @property
+    def problems(self) -> list[str]:
+        return [f"{s.service}: {p}" for s in self.services for p in s.problems]
+
+    def as_dict(self) -> dict[str, Any]:
+        return {s.service: {"error_ratio": s.error_ratio, "p95_ms": s.p95_ms, "ok": s.ok,
+                            "problems": s.problems} for s in self.services}
+
+
+class HealthChecker(Protocol):
+    def check(self) -> HealthReport: ...
+
+
+@dataclass
+class SloConfig:
+    window: str
+    error_ratio_query: str
+    p95_query: str
+    defaults: dict[str, float]
+    services: dict[str, dict[str, float]]
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> SloConfig:
+        if path is None:
+            text = resources.files("nightshift.chaos").joinpath("slo.yaml").read_text(encoding="utf-8")
+        else:
+            text = Path(path).read_text(encoding="utf-8")
+        raw = yaml.safe_load(text)
+        return cls(window=raw["window"], error_ratio_query=raw["queries"]["error_ratio"],
+                   p95_query=raw["queries"]["p95_ms"], defaults=raw["defaults"],
+                   services={k: (v or {}) for k, v in raw["services"].items()})
+
+    def threshold(self, service: str, key: str) -> float:
+        return float(self.services.get(service, {}).get(key, self.defaults[key]))
+
+
+class PrometheusHealthChecker:
+    def __init__(self, base_url: str, slo: SloConfig | None = None, timeout_s: float = 10.0,
+                 client: httpx.Client | None = None):
+        self.base_url = base_url.rstrip("/")
+        self.slo = slo or SloConfig.load()
+        self.client = client or httpx.Client(timeout=timeout_s)
+
+    def _query(self, promql: str) -> dict[str, float]:
+        try:
+            resp = self.client.get(f"{self.base_url}/api/v1/query", params={"query": promql})
+            resp.raise_for_status()
+            body = resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise BackendError(f"Prometheus query failed: {exc}") from exc
+        if body.get("status") != "success":
+            raise BackendError(f"Prometheus error: {body.get('error')}")
+        out: dict[str, float] = {}
+        for item in body["data"]["result"]:
+            service = item["metric"].get("service_name", "?")
+            try:
+                value = float(item["value"][1])
+            except (TypeError, ValueError):
+                continue
+            if value == value:  # drop NaN (no traffic in the window)
+                out[service] = value
+        return out
+
+    def check(self) -> HealthReport:
+        w = self.slo.window
+        errors = self._query(self.slo.error_ratio_query.format(window=w))
+        p95 = self._query(self.slo.p95_query.format(window=w))
+        report = []
+        for service in self.slo.services:
+            sh = ServiceHealth(service, errors.get(service), p95.get(service))
+            if sh.error_ratio is None and sh.p95_ms is None:
+                sh.problems.append("no span metrics in window (service down, or no traffic?)")
+            max_err = self.slo.threshold(service, "max_error_ratio")
+            max_p95 = self.slo.threshold(service, "max_p95_ms")
+            if sh.error_ratio is not None and sh.error_ratio > max_err:
+                sh.problems.append(f"error ratio {sh.error_ratio:.3f} > {max_err}")
+            if sh.p95_ms is not None and sh.p95_ms > max_p95:
+                sh.problems.append(f"p95 {sh.p95_ms:.0f} ms > {max_p95:.0f} ms")
+            report.append(sh)
+        return HealthReport(report)

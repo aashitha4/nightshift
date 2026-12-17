@@ -1,0 +1,17 @@
+# k3d cluster template. up.sh sets the name per env (nightshift-staging, nightshift-prod-sim).
+# No ports are exposed on the host: everything is reached through `kubectl port-forward` on 127.0.0.1.
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: nightshift
+servers: 1
+agents: 0
+image: rancher/k3s:v1.37.3-k3s1   # pinned; kubectl in bootstrap-vm.sh matches
+options:
+  k3s:
+    extraArgs:
+      - arg: --disable=traefik      # the demo brings its own Envoy frontend-proxy
+        nodeFilters: ["server:*"]
+  kubeconfig:
+    updateDefaultKubeconfig: true
+    switchCurrentContext: false
