@@ -1,0 +1,11 @@
+# Overrides on top of open-telemetry/opentelemetry-demo chart 0.43.1 (demo 3.2.0).
+# Kept deliberately small: every change here changes the "real system" NightShift is graded on,
+# so each one needs a reason. Record any additions in VERSIONS.md.
+
+components:
+  ad:
+    # adHighCpu only shows up as throttling when the container has a CPU limit.
+    resources:
+      limits:
+        cpu: 500m
+        memory: 300Mi   # chart default, restated because Helm merges this map

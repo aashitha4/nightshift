@@ -1,0 +1,32 @@
+# Clean-baseline SLOs. An episode starts only when these hold, and ends only when they hold again.
+#
+# The thresholds are starting guesses. Week-1 task: run the shop with no faults for 30 minutes, run
+# `nightshift chaos health` a few times, and set each threshold to roughly 2x the healthy value you see.
+# Commit the numbers you measured in docs/WEEK1.md.
+
+window: 5m
+
+queries:
+  # Span metrics from the collector's spanmetrics connector (same names the demo's Grafana uses).
+  error_ratio: >-
+    sum by (service_name) (rate(traces_span_metrics_calls_total{{span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}}[{window}]))
+    / sum by (service_name) (rate(traces_span_metrics_calls_total{{span_kind="SPAN_KIND_SERVER"}}[{window}]))
+  p95_ms: >-
+    histogram_quantile(0.95, sum by (service_name, le) (rate(traces_span_metrics_duration_milliseconds_bucket{{span_kind="SPAN_KIND_SERVER"}}[{window}])))
+
+defaults:
+  max_error_ratio: 0.02
+  max_p95_ms: 1500
+
+# Services on the user path that must be healthy. Add per-service overrides after calibrating.
+services:
+  frontend:
+  frontend-proxy:
+  checkout:
+  cart:
+  payment:
+  product-catalog:
+  recommendation:
+  ad:
+  shipping:
+  currency:

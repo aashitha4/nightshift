@@ -1,0 +1,30 @@
+# Where each NightShift environment lives. These become the two MCP tenants in week 6.
+#
+# Each Kubernetes env is its own k3d cluster: the demo chart (0.43.x) pins cluster-wide names such as
+# `prometheus`, `otel-collector` and `grafana`, so two releases in one cluster would collide.
+# Local ports come from infra/scripts/port-forward.sh (or the compose override for `compose`).
+
+envs:
+  staging:
+    kind: kubernetes
+    kube_context: k3d-nightshift-staging
+    namespace: otel-demo
+    ofrep_url: http://127.0.0.1:18016
+    prom_url: http://127.0.0.1:19090
+    ui_url: http://127.0.0.1:18080        # frontend-proxy: shop, /grafana, /jaeger/ui, /feature
+
+  prod-sim:
+    kind: kubernetes
+    kube_context: k3d-nightshift-prod-sim
+    namespace: otel-demo
+    ofrep_url: http://127.0.0.1:28016
+    prom_url: http://127.0.0.1:29090
+    ui_url: http://127.0.0.1:28080
+
+  compose:
+    kind: compose
+    # path to the flag file inside your clone of open-telemetry/opentelemetry-demo (tag 3.2.0)
+    flag_file: ../opentelemetry-demo/src/flagd/demo.flagd.json
+    ofrep_url: http://127.0.0.1:18016
+    prom_url: http://127.0.0.1:19090
+    ui_url: http://127.0.0.1:8080

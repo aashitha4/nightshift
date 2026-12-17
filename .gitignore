@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# local runtime output
+runs/
+bench/labels/*.jsonl
+!bench/labels/.gitkeep
+.env
+kubeconfig*

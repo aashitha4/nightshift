@@ -1,0 +1,19 @@
+# Pinned versions
+
+Every result NightShift publishes is tied to these. Change one, then note the date and re-run the affected evals.
+
+| Component | Version | Source |
+|---|---|---|
+| OpenTelemetry demo | 3.2.0 (released 2026-12-10) | github.com/open-telemetry/opentelemetry-demo |
+| Helm chart `open-telemetry/opentelemetry-demo` | 0.43.1 (appVersion 3.2.0) | github.com/open-telemetry/opentelemetry-helm-charts |
+| flagd | v0.19.0 (chart default) | ghcr.io/open-feature/flagd |
+| Flag file (k8s) | `/app/data/demo.flagd.json` in the `flagd-ui` sidecar of `deploy/flagd` (= `/etc/flagd` in flagd) | chart values `components.flagd` |
+| Flag file (compose) | `src/flagd/demo.flagd.json` in the demo repo, bind-mounted to `/etc/flagd` | demo `compose.yaml` |
+| Span metrics | `traces_span_metrics_calls_total`, `traces_span_metrics_duration_milliseconds_bucket` | demo Grafana spanmetrics dashboard |
+| Python | ≥ 3.11 (developed on 3.13) | |
+
+## Changes to the stock demo
+
+| Change | Why |
+|---|---|
+| `ad` container CPU limit 500m (`infra/helm/values-nightshift.yaml`) | `adHighCpu` only shows up as throttling with a CPU limit |

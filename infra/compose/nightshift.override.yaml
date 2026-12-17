@@ -1,0 +1,14 @@
+# Optional: run the demo with Docker Compose instead of k3d (lighter, but no rollback/restart/scale
+# actions and no failedReadinessProbe). Publishes flagd OFREP and Prometheus on 127.0.0.1 with the
+# ports infra/envs.yaml expects for the `compose` env.
+#
+# From your opentelemetry-demo clone (tag 3.2.0):
+#   docker compose -f compose.yaml -f compose.observability.yaml \
+#     -f ../nightshift/infra/compose/nightshift.override.yaml up -d
+services:
+  flagd:
+    ports:
+      - "127.0.0.1:18016:8016"
+  prometheus:
+    ports:
+      - "127.0.0.1:19090:9090"

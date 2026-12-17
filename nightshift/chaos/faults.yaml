@@ -1,0 +1,139 @@
+# Fault catalog: every flagd flag in the OpenTelemetry demo (pinned: demo 3.2.0, Helm chart 0.43.1),
+# mapped to the ground truth NightShift is graded against.
+#
+# root_cause_service : the service whose behaviour is changed (what a correct diagnosis names)
+# affected_services  : where symptoms are expected to show up (used later for red-herring design)
+# mechanism          : class from the NightShift failure catalog (an enum later; free text is rejected)
+# bench_variants     : intensities used to build NightShift-Bench (must exist in the flag's variants)
+# mode               : "default"   -> fault is injected by changing defaultVariant
+#                      "targeting" -> the flag has a targeting rule; the fault is injected by changing the
+#                                     rule's "then" branch, and checked with verify_context
+# revert_requires_restart : turning the flag off does not undo the damage (e.g. leaked memory stays
+#                           allocated), so the orchestrator restarts the deployment to get a clean baseline
+# usable             : false for flags that are not failures, or that backend telemetry cannot see
+# k8s_only           : only meaningful on Kubernetes
+
+faults:
+  adFailure:
+    root_cause_service: ad
+    affected_services: [ad, frontend]
+    mechanism: error_injection
+    bench_variants: ["on"]
+  adHighCpu:
+    root_cause_service: ad
+    affected_services: [ad, frontend]
+    mechanism: cpu_saturation
+    bench_variants: ["on"]
+    notes: Pair with a CPU limit on the ad deployment so throttling shows up.
+  adManualGc:
+    root_cause_service: ad
+    affected_services: [ad, frontend]
+    mechanism: gc_pressure
+    bench_variants: ["on"]
+  aiRunawayAgent:
+    root_cause_service: agent
+    affected_services: [agent]
+    mechanism: agent_runaway_loop
+    bench_variants: ["on"]
+  aiSlowResponse:
+    root_cause_service: agent
+    affected_services: [agent]
+    mechanism: llm_provider_latency
+    bench_variants: ["5sec", "10sec"]
+  cartFailure:
+    root_cause_service: cart
+    affected_services: [cart, checkout, frontend]
+    mechanism: error_injection
+    bench_variants: ["10%", "50%", "100%"]
+  cartMetricCardinalityOverflow:
+    root_cause_service: cart
+    affected_services: [cart]
+    mechanism: telemetry_cardinality
+    bench_variants: ["on"]
+    notes: No user impact; the correct outcome is "observability degraded", escalate.
+  emailMemoryLeak:
+    root_cause_service: email
+    affected_services: [email, checkout]
+    mechanism: memory_leak
+    bench_variants: ["100x", "1000x", "10000x"]
+    revert_requires_restart: true
+  emitRawPii:
+    root_cause_service: checkout
+    affected_services: [checkout, payment]
+    mechanism: not_a_fault
+    bench_variants: []
+    usable: false
+    notes: Demonstrates collector-side PII redaction; not a failure.
+  failedReadinessProbe:
+    root_cause_service: cart
+    affected_services: [cart, checkout, frontend]
+    mechanism: readiness_failure
+    bench_variants: ["on"]
+    k8s_only: true
+  imageSlowLoad:
+    root_cause_service: frontend-proxy
+    affected_services: [frontend-proxy, image-provider]
+    mechanism: latency_injection
+    bench_variants: ["5sec", "10sec"]
+  intlShippingSlowdown:
+    root_cause_service: shipping
+    affected_services: [shipping, checkout, frontend]
+    mechanism: latency_injection
+    bench_variants: ["5sec", "10sec"]
+  kafkaConsumerDead:
+    root_cause_service: fraud-detection
+    affected_services: [fraud-detection]
+    mechanism: queue_backlog
+    bench_variants: ["on"]
+  kafkaQueueProblems:
+    root_cause_service: fraud-detection
+    affected_services: [fraud-detection, checkout]
+    mechanism: queue_backlog
+    bench_variants: ["1sec", "3sec", "5sec"]
+  loadGeneratorFloodHomepage:
+    root_cause_service: load-generator
+    affected_services: [frontend, frontend-proxy]
+    mechanism: traffic_surge
+    bench_variants: ["on"]
+  paymentFailure:
+    root_cause_service: payment
+    affected_services: [payment, checkout, frontend]
+    mechanism: error_injection
+    bench_variants: ["10%", "50%", "100%"]
+  paymentUnreachable:
+    root_cause_service: checkout
+    affected_services: [checkout, payment, frontend]
+    mechanism: dependency_unreachable
+    bench_variants: ["on"]
+    notes: Checkout is configured with a bad payment address, so the cause lives in checkout's config.
+  productCatalogFailure:
+    root_cause_service: product-catalog
+    affected_services: [product-catalog, frontend, checkout]
+    mechanism: error_injection
+    bench_variants: ["on"]
+    mode: targeting
+    verify_context: { product_id: OLJCESPC7Z }
+  productCatalogLockContention:
+    root_cause_service: product-catalog
+    affected_services: [product-catalog, frontend, checkout]
+    mechanism: db_lock_contention
+    bench_variants: ["on"]
+  recommendationCacheFailure:
+    root_cause_service: recommendation
+    affected_services: [recommendation, frontend]
+    mechanism: memory_leak
+    bench_variants: ["on"]
+    revert_requires_restart: true
+  valkeyMemoryPressure:
+    root_cause_service: cart
+    affected_services: [cart, checkout, frontend]
+    mechanism: datastore_oom
+    bench_variants: ["on"]
+    notes: Check in week 1 whether maxmemory is restored when the flag goes off; if not, set revert_requires_restart.
+  webInteractionSlowdown:
+    root_cause_service: frontend
+    affected_services: [frontend]
+    mechanism: client_side_slowdown
+    bench_variants: []
+    usable: false
+    notes: Browser-side INP; backend telemetry barely sees it. Stretch goal (real-user monitoring).
