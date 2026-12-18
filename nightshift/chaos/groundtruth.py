@@ -38,6 +38,11 @@ class GroundTruthRecord(BaseModel):
     reverted_at: datetime | None = None
     restarted_services: list[str] = Field(default_factory=list)
     recovered_at: datetime | None = None         # baseline SLOs green again
+    # Health at the end of the hold, before revert: service -> SLO breaches (only services with breaches).
+    impact: dict[str, list[str]] | None = None
+    # True if the root-cause or an affected service breached its SLO. False means the fault ran but the
+    # health check could not see it, so the episode is a weak bench sample until that is explained.
+    impact_visible: bool | None = None
     config_hash_before: str | None = None
     config_hash_injected: str | None = None
     config_hash_after: str | None = None

@@ -8,6 +8,7 @@ Rules it enforces (each one is tested):
     because every later recording would be contaminated
   * injecting a fault that is already active at that variant is a no-op (idempotent)
   * every episode, including failed ones, is written to the ground-truth log
+  * at the end of each hold the shop's health is recorded, so faults the SLOs can't see are flagged
 """
 
 from __future__ import annotations
@@ -176,6 +177,7 @@ class Orchestrator:
             root_cause_service=fault.root_cause_service, affected_services=fault.affected_services,
             store=self.store.describe(), demo_version=self.s.demo_version,
         )
+        raised = False
         try:
             self.preflight()
             self.log(f"▶ {rec.episode_id}: inject {fault.flag}={variant} ({fault.mechanism} in "
@@ -189,18 +191,19 @@ class Orchestrator:
             rec.status = "aborted"  # becomes "completed" only after a clean recovery
             yield rec
         except BaseException as exc:
+            raised = True
             rec.notes.append(f"{type(exc).__name__}: {exc}")
             raise
         finally:
             # inject_failed may still have written the file (e.g. flagd never confirmed), so revert too
             if rec.injected_at is not None or rec.status == "inject_failed":
-                self._finish(fault, rec)
+                self._finish(fault, rec, aborted=raised or rec.status != "aborted")
             self.labels.append(rec)
             self.log(f"■ {rec.episode_id}: {rec.status}"
                      + (f", recovered in {rec.recovery_seconds:.0f}s" if rec.recovery_seconds else ""))
 
-    def _finish(self, fault: Fault, rec: GroundTruthRecord) -> None:
-        aborted = rec.status != "aborted" or bool(rec.notes)  # an exception during the hold
+    def _finish(self, fault: Fault, rec: GroundTruthRecord, aborted: bool) -> None:
+        """Revert, restart if needed, wait for recovery. aborted: the episode raised or never injected."""
         try:
             rec.config_hash_after = self.revert(fault)
             rec.reverted_at = utcnow()
@@ -229,10 +232,30 @@ class Orchestrator:
             rec.status = "not_recovered"
             rec.notes.append(str(exc))
 
+    def measure_impact(self, fault: Fault, rec: GroundTruthRecord) -> None:
+        """Record which services breach their SLOs while the fault is still on. Never fails the episode."""
+        if self.health is None:
+            return
+        try:
+            report = self.health.check()
+        except Exception as exc:  # a broken health check must not skip the revert
+            rec.notes.append(f"impact check failed: {exc}")
+            self.log(f"  ! impact check failed: {exc}")
+            return
+        rec.impact = {s.service: list(s.problems) for s in report.services if s.problems}
+        expected = {fault.root_cause_service, *fault.affected_services}
+        rec.impact_visible = bool(expected & rec.impact.keys())
+        if rec.impact_visible:
+            self.log(f"  ⚡ impact: {'; '.join(report.problems)[:160]}")
+        else:
+            seen = f" (only elsewhere: {', '.join(sorted(rec.impact))})" if rec.impact else ""
+            self.log(f"  ! no visible impact on {', '.join(sorted(expected))}{seen}")
+
     def run_episode(self, fault: Fault, variant: str, hold_s: float) -> GroundTruthRecord:
         with self.episode(fault, variant) as rec:
             self.log(f"  ⏳ holding {hold_s:.0f}s")
             self.sleep(hold_s)
+            self.measure_impact(fault, rec)
         return rec
 
     def cycle(self, specs: list[tuple[Fault, str]], hold_s: float) -> CycleResult:

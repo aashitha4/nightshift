@@ -120,3 +120,46 @@ def test_kubernetes_only_fault_is_refused_on_compose(rig, catalog):
     orch = rig.make(is_kubernetes=False)
     with pytest.raises(OrchestratorError, match="only works on Kubernetes"):
         orch.inject(*parse_flag_spec("failedReadinessProbe", catalog))
+
+
+def test_impact_is_recorded_at_the_end_of_the_hold(rig, catalog):
+    orch = rig.make()
+    rec = orch.run_episode(*parse_flag_spec("paymentFailure:50%", catalog), hold_s=30)
+    assert rec.status == "completed"
+    assert rec.impact == {"checkout": ["error ratio 0.300 > 0.02"]}
+    assert rec.impact_visible is True
+    assert rig.labels.read_all()[-1].impact_visible is True
+
+
+def test_fault_with_no_visible_impact_is_flagged_but_still_completes(rig, catalog):
+    class Blind:  # health never changes: the fault is invisible to the SLOs
+        def check(self):
+            from nightshift.chaos.health import HealthReport, ServiceHealth
+            return HealthReport([ServiceHealth("checkout", 0.0, 50.0, [])])
+
+    rig.health = Blind()
+    orch = rig.make()
+    rec = orch.run_episode(*parse_flag_spec("adFailure", catalog), hold_s=30)
+    assert rec.status == "completed"
+    assert rec.impact == {} and rec.impact_visible is False
+    assert any("no visible impact" in line for line in rig.logs)
+
+
+def test_a_broken_impact_check_does_not_skip_the_revert(rig, catalog):
+    class Flaky:
+        calls = 0
+
+        def check(self):
+            from nightshift.chaos.health import HealthReport
+            Flaky.calls += 1
+            if Flaky.calls == 2:  # 1 = preflight, 2 = impact check, 3 = recovery
+                raise RuntimeError("prometheus down")
+            return HealthReport([])
+
+    rig.health = Flaky()
+    orch = rig.make()
+    rec = orch.run_episode(*parse_flag_spec("adFailure", catalog), hold_s=30)
+    assert rec.reverted_at is not None and rec.impact is None
+    assert rec.status == "completed"  # a failed measurement is noted, not treated as a failed episode
+    assert any("impact check failed" in n for n in rec.notes)
+    assert active_faults(rig.store.config, catalog) == {}
