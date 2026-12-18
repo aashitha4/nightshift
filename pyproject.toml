@@ -1,7 +1,7 @@
 [project]
 name = "nightshift"
 version = "0.1.0"
-description = "An on-call SRE agent for real microservice incidents (week 1: target system + chaos orchestrator)"
+description = "An open-weights on-call SRE agent for real microservice incidents"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -12,7 +12,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+bench = ["pyarrow>=16", "huggingface_hub>=0.24"]
+dev = ["nightshift[bench]", "pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
 nightshift = "nightshift.cli:main"

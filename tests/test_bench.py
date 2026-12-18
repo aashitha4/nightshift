@@ -1,0 +1,288 @@
+import json
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pyarrow.parquet as pq
+import pytest
+
+from nightshift.bench.bundle import Redactor, write_bundle
+from nightshift.bench.exporters import (
+    MetricSpec,
+    PrometheusExporter,
+    flatten_jaeger,
+    parse_log_line,
+    topology,
+)
+from nightshift.bench.index import write_index
+from nightshift.bench.plan import plan_wave, shard
+from nightshift.bench.recorder import Recorder, RecorderSettings, build_alert
+from nightshift.bench.sink import HubSink, LocalSink
+from nightshift.chaos.groundtruth import GroundTruthRecord
+
+T0 = datetime(2026, 12, 18, 6, 0, tzinfo=UTC)
+
+
+# --------------------------------------------------------------------------- plan
+
+
+def test_plan_is_deterministic_and_shards_cover_it_once(catalog):
+    a = plan_wave(catalog, wave=1, size=40)
+    assert a == plan_wave(catalog, wave=1, size=40)
+    assert a != plan_wave(catalog, wave=2, size=40)
+    assert [i.episode_id for i in a[:2]] == ["w01-0000", "w01-0001"]
+    shards = [shard(a, k, 4) for k in range(4)]
+    assert sorted(i.episode_id for s in shards for i in s) == sorted(i.episode_id for i in a)
+    assert all(300 <= i.hold_s <= 480 for i in a)
+    assert "emitRawPii" not in {i.flag for i in a}                       # not usable as a fault
+    pf = [i.variant for i in a if i.flag == "paymentFailure"]
+    assert pf == ["10%", "50%"][: len(pf)]                               # variants are cycled
+
+
+def test_plan_respects_flag_subset_and_fixed_hold(catalog):
+    items = plan_wave(catalog, wave=3, size=4, hold_range_s=(60, 60), flags=["adFailure", "cartFailure"])
+    assert {i.flag for i in items} == {"adFailure", "cartFailure"} and {i.hold_s for i in items} == {60}
+
+
+# --------------------------------------------------------------------------- exporters
+
+
+def jaeger_trace(trace_id, spans):
+    return {"traceID": trace_id, "processes": {"p1": {"serviceName": "frontend"}, "p2": {"serviceName": "ad"}},
+            "spans": spans}
+
+
+def span(sid, pid, parent=None, error=False, extra=None):
+    tags = [{"key": "span.kind", "value": "server"}] + ([{"key": "error", "value": True}] if error else [])
+    tags += [{"key": k, "value": v} for k, v in (extra or {}).items()]
+    refs = [{"refType": "CHILD_OF", "spanID": parent}] if parent else []
+    return {"traceID": "t1", "spanID": sid, "processID": pid, "operationName": "op", "startTime": 1_000,
+            "duration": 50, "tags": tags, "references": refs}
+
+
+def test_flatten_keeps_all_errors_and_a_stable_sample_of_ok_spans():
+    ok_ids = [f"{i:016x}" for i in range(400)]
+    trace = jaeger_trace("t1", [span(s, "p1") for s in ok_ids] + [span("e1", "p2", error=True)])
+    rows = flatten_jaeger([trace])
+    assert any(r["span_id"] == "e1" and r["error"] and r["service"] == "ad" for r in rows)
+    kept_ok = [r for r in rows if not r["error"]]
+    assert 15 <= len(kept_ok) <= 70                                     # ~10 %
+    assert rows == flatten_jaeger([trace])                              # deterministic
+
+
+def test_topology_counts_cross_service_edges():
+    rows = flatten_jaeger([jaeger_trace("t1", [span("a", "p1", error=True), span("b", "p2", "a", error=True)])])
+    topo = topology(rows)
+    assert topo["edges"] == [{"from": "frontend", "to": "ad", "calls": 1, "errors": 1}]
+
+
+def test_parse_log_line_extracts_severity_service_and_trace_id():
+    row = parse_log_line("ad-6cdd5cc995-chfx5", "ad",
+                         "2026-12-18T06:46:32.123Z 2026-12-18 06:46:32 - oteldemo.AdService - GetAds Failed WARN "
+                         "trace_id=a454a0fb6d475783c59ee2187e9d3248 span_id=1")
+    assert row["service"] == "ad" and row["severity"] == "WARN" and row["trace_id"].startswith("a454")
+    assert parse_log_line("p-1-2", "c", "not-a-timestamp hello") is None
+
+
+def test_prometheus_exporter_skips_nan_and_counts_series():
+    def handler(request):
+        q = request.url.params["query"]
+        if q.startswith("sum by (service_name, span_kind, status_code)"):
+            res = [{"metric": {"service_name": "ad"}, "values": [[1.0, "0.5"], [16.0, "NaN"]]}]
+        else:
+            res = []
+        return httpx.Response(200, json={"status": "success", "data": {"resultType": "matrix", "result": res}})
+
+    spec = MetricSpec.load()
+    exp = PrometheusExporter("http://prom", spec, client=httpx.Client(transport=httpx.MockTransport(handler)))
+    rows, counts = exp.export(T0, T0 + timedelta(minutes=5))
+    assert rows == [{"ts": 1.0, "query": "span_calls_rate", "labels": '{"service_name": "ad"}', "value": 0.5}]
+    assert counts["span_calls_rate"] == 1 and counts["kafka_consumer_lag"] == 0
+    assert spec.step_s == 15 and len(spec.queries) >= 8
+
+
+# --------------------------------------------------------------------------- leakage guard and bundle
+
+
+def test_redactor_removes_flag_identities(catalog):
+    r = Redactor(f.flag for f in catalog)
+    spans = [
+        {"service": "ad", "name": "GetAds", "status_message": "adFailure triggered", "error": True,
+         "attributes": json.dumps({"feature_flag.key": "adFailure", "feature_flag.variant": "on", "x": "ADFAILURE"})},
+        {"service": "flagd", "name": "resolve", "status_message": "", "error": False, "attributes": "{}"},
+    ]
+    out = r.spans(spans)
+    assert len(out) == 1 and "feature_flag" not in out[0]["attributes"]
+    assert "adfailure" not in json.dumps(out).lower()
+    assert r.text("paymentFailure at 50%") == "<flag> at 50%"
+
+
+def bundle_args(catalog, status="completed"):
+    rec = GroundTruthRecord(episode_id="w01-0000", env="staging", flag="adFailure", variant="on",
+                            mechanism="error_injection", root_cause_service="ad", affected_services=["ad"],
+                            status=status)
+    return dict(meta={"status": status}, alert={"service": "ad"},
+                metrics=[{"ts": 1.0, "query": "q", "labels": "{}", "value": 1.0}],
+                spans=flatten_jaeger([jaeger_trace("t1", [span("e1", "p2", error=True)])]),
+                logs=[{"ts": 1.0, "pod": "ad-1-2", "container": "ad", "service": "ad", "severity": "WARN",
+                       "trace_id": None, "message": "adFailure on"}],
+                events=[{"ts": 1.0, "type": "Normal", "reason": "ConfigChange", "object": "feature-flags",
+                         "message": "change", "count": 1}],
+                topology={"edges": []}, label=rec.model_dump(mode="json"), redactor=Redactor(f.flag for f in catalog))
+
+
+def test_write_bundle_keeps_label_outside_and_index_reports_coverage(catalog, tmp_path):
+    entry = write_bundle(tmp_path, "w01-0000", **bundle_args(catalog))
+    ep = tmp_path / "episodes" / "w01-0000"
+    assert sorted(p.name for p in ep.iterdir()) == ["alert.json", "events.jsonl", "logs.parquet", "meta.json",
+                                                   "metrics.parquet", "topology.json", "traces.parquet"]
+    assert (tmp_path / "labels" / "w01-0000.json").exists()
+    bundle_text = "".join(p.read_bytes().decode("latin-1") for p in ep.iterdir())
+    assert "adFailure" not in bundle_text                               # the answer never ships in the bundle
+    assert pq.read_table(ep / "logs.parquet").to_pylist()[0]["message"] == "<flag> on"
+    assert entry["bytes"] > 0 and len(entry["files"]["meta.json"]["sha256"]) == 64
+
+    write_bundle(tmp_path, "w01-0001", **bundle_args(catalog, status="no_effect"))
+    idx = write_index(tmp_path)
+    cov = json.loads((tmp_path / "labels" / "coverage.json").read_text())
+    assert cov["episodes"] == 2 and cov["usable"] == 1 and cov["usable_by_flag"] == {"adFailure": 1}
+    assert "adFailure" not in (tmp_path / "manifest.json").read_text()
+    assert idx["coverage"]["by_status"] == {"completed": 1, "no_effect": 1}
+
+
+def test_build_alert_prefers_user_facing_service():
+    rec = GroundTruthRecord(episode_id="e", env="s", flag="f", variant="v", mechanism="m", root_cause_service="payment",
+                            affected_services=[], first_impact_at=T0,
+                            first_impact={"payment": ["error ratio 0.3 > 0.02"], "checkout": ["error ratio 0.3"]})
+    alert = build_alert(rec)
+    assert alert["service"] == "checkout" and set(alert["firing"]) == {"checkout", "payment"}
+    assert build_alert(GroundTruthRecord(episode_id="e", env="s", flag="f", variant="v", mechanism="m",
+                                         root_cause_service="x", affected_services=[])) is None
+
+
+# --------------------------------------------------------------------------- recorder end to end (fakes)
+
+
+class FakeJaeger:
+    def __init__(self):
+        self.windows = []
+
+    def export(self, start, end):
+        self.windows.append((start, end))
+        return flatten_jaeger([jaeger_trace("t1", [span(f"e{len(self.windows)}", "p2", error=True)])])
+
+
+class FakeProm:
+    spec = MetricSpec(step_s=15, queries={"q": "up"})
+
+    def export(self, start, end):
+        return [{"ts": start.timestamp(), "query": "q", "labels": "{}", "value": 1.0}], {"q": 1}
+
+
+class FakeK8s:
+    def logs(self, start, end):
+        return []
+
+    def events(self, start, end):
+        return []
+
+    def image_digests(self):
+        return {"ad": "sha256:abc"}
+
+
+def make_recorder(rig, catalog, tmp_path, **kw):
+    orch = rig.make(hold_poll_s=30, no_effect_retries=0)
+    clock = {"t": T0}
+
+    def sleep(s):
+        rig.clock.sleep(s)
+        clock["t"] += timedelta(seconds=s)
+
+    settings = RecorderSettings(wave=1, baseline_s=120, warmup_poll_s=1, **kw)
+    jaeger = FakeJaeger()
+    rec = Recorder(orch, catalog, tmp_path, settings, prom=FakeProm(), jaeger=jaeger, k8s=FakeK8s(),
+                   log=rig.logs.append, sleep=sleep, monotonic=rig.clock.monotonic, now=lambda: clock["t"])
+    return rec, jaeger
+
+
+def test_recorder_writes_bundles_marks_progress_and_resumes(rig, catalog, tmp_path):
+    items = plan_wave(catalog, 1, 2, hold_range_s=(60, 60), flags=["paymentFailure", "cartFailure"])
+    rec, jaeger = make_recorder(rig, catalog, tmp_path)
+    summary = rec.record(items)
+    assert summary["stopped"] is None
+    assert [r["final_status"] for r in summary["recorded"]] == ["completed", "completed"]
+    for it in items:
+        ep = tmp_path / "episodes" / it.episode_id
+        meta = json.loads((ep / "meta.json").read_text())
+        alert = json.loads((ep / "alert.json").read_text())
+        assert meta["status"] == "completed" and meta["alert_at"] == alert["fired_at"]
+        assert "flag" not in meta and meta["image_digests"] == {"ad": "sha256:abc"}
+        label = json.loads((tmp_path / "labels" / f"{it.episode_id}.json").read_text())
+        assert label["flag"] == it.flag and label["baseline_started_at"] and label["first_impact_at"]
+        events = [json.loads(line) for line in (ep / "events.jsonl").read_text().splitlines()]
+        assert [e["reason"] for e in events] == ["ConfigChange", "ConfigChange"]
+    assert len(jaeger.windows) == 6                                     # baseline, hold, recovery per episode
+    assert LocalSink(tmp_path).done(1) == {i.episode_id for i in items}
+
+    again, _ = make_recorder(rig, catalog, tmp_path)                    # a re-run of the wave skips finished items
+    assert again.record(items)["skipped_done"] == 2
+
+
+def test_recorder_retries_no_effect_and_stops_at_deadline(rig, catalog, tmp_path):
+    from nightshift.chaos.health import HealthReport
+
+    class Blind:
+        calls = 0
+
+        def check(self):
+            return HealthReport([])
+
+    rig.health = Blind()
+    items = plan_wave(catalog, 1, 3, hold_range_s=(60, 60), flags=["adFailure"])
+    rec, _ = make_recorder(rig, catalog, tmp_path, deadline_s=1500)  # room for one item (2 attempts x ~240 s), not two
+    summary = rec.record(items)
+    first = summary["recorded"][0]
+    assert first["final_status"] == "no_effect"
+    assert [a["episode_id"] for a in first["attempts"]] == ["w01-0000", "w01-0000-r1"]
+    assert summary["stopped"].startswith("deadline") and summary["left"] == ["w01-0001", "w01-0002"]
+
+
+def test_hub_sink_pushes_bundle_label_and_marker_to_separate_repos(tmp_path, catalog):
+    class FakeApi:
+        def __init__(self):
+            self.calls = []
+
+        def create_repo(self, repo, **kw):
+            self.calls.append(("create", repo, kw["private"]))
+
+        def list_repo_files(self, repo, repo_type):
+            return ["progress/wave-01/w01-0003.json", "episodes/w01-0003/meta.json"]
+
+        def upload_folder(self, **kw):
+            self.calls.append(("folder", kw["repo_id"], kw["path_in_repo"]))
+
+        def upload_file(self, **kw):
+            self.calls.append(("file", kw["repo_id"], kw["path_in_repo"]))
+
+    api = FakeApi()
+    sink = HubSink(tmp_path, "me/nightshift-bench", "tok", api=api)
+    write_bundle(tmp_path, "w01-0000", **bundle_args(catalog))
+    sink.publish(tmp_path, "w01-0000")
+    sink.mark(tmp_path, 1, "w01-0000", {"final_status": "completed"})
+    assert ("create", "me/nightshift-bench-labels", True) in api.calls
+    assert ("folder", "me/nightshift-bench", "episodes/w01-0000") in api.calls
+    assert ("file", "me/nightshift-bench-labels", "labels/w01-0000.json") in api.calls
+    assert ("file", "me/nightshift-bench", "progress/wave-01/w01-0000.json") in api.calls
+    assert sink.done(1) == {"w01-0003", "w01-0000"}
+
+
+def test_cli_bench_plan(capsys):
+    from nightshift.cli import main
+    assert main(["bench", "plan", "--wave", "1", "--size", "6", "--shard", "1", "--of", "3"]) == 0
+    out = capsys.readouterr().out
+    assert "w01-0001" in out and "w01-0004" in out and "2 items" in out
+
+
+@pytest.mark.parametrize("bad", [-1, 3])
+def test_shard_bounds(catalog, bad):
+    with pytest.raises(ValueError):
+        shard(plan_wave(catalog, 1, 3), bad, 3)

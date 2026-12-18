@@ -4,8 +4,8 @@
 can check, proposes a fix that a policy engine and a human must approve, and verifies that the system recovered.
 The model behind it is trained with reinforcement learning on incidents NightShift records itself.
 
-> Status: **week 1 of 12**: the target system and chaos orchestrator are built, and the first live run passed
-> 5/5 on a GitHub Actions runner ([run](https://github.com/aashitha4/nightshift/actions/runs/50234341898)).
+> Status: **week 2 of 12**: week 1 (target system, chaos orchestrator) passed live on GitHub Actions; the
+> NightShift-Bench recorder is built and tested offline, first live recording under way.
 > Full specification and build guide: [docs/NightShift_Project_Spec.pdf](docs/NightShift_Project_Spec.pdf) (v3).
 
 ## What it will be
@@ -30,7 +30,7 @@ interface** · **grade outcomes, not transcripts** · **escalation is a valid an
 | Week | Milestone |
 |---|---|
 | 1 | ✅ Fault catalog, chaos orchestrator, ground-truth log, CLI, tests, CI, live 5-fault run (5/5) · ⏳ per-fault signal checks |
-| 2 | Recorder on GitHub Actions: episode bundles, resumable queue, Hugging Face push |
+| 2 | 🔨 Recorder on GitHub Actions: episode bundles, resumable queue, Hugging Face push |
 | 3 | Replay backend, obs-mcp v0 (OAuth, tenants, signed evidence), deterministic analyzers |
 | 4 | **MVP**: agent v0 on base Qwen3-4B, tracing, rule and PageRank baselines, first results table on Pages |
 | 5 | Kubernetes-native faults + Chaos Mesh, 300 episodes, frozen splits, dataset v1.0 |
@@ -71,6 +71,34 @@ flagd. Week 1 makes those failures **controllable and recorded**:
   shows no impact on its root-cause or affected services ends `no_effect` (safe, but not a bench sample)
   and is retried once (`--retries`). Kafka consumers are measured on their consumer spans.
 
+## What week 2 builds: the NightShift-Bench recorder
+
+Each episode becomes a **bundle** the agent can investigate, plus a **sealed label** it never sees:
+
+```
+episodes/w01-0007/  meta.json  alert.json  metrics.parquet  traces.parquet  logs.parquet  events.jsonl  topology.json
+labels/w01-0007.json          # flag, variant, root-cause service, mechanism, timings, impact
+```
+
+| Piece | What it does | Where |
+|---|---|---|
+| Wave plan | Deterministic episode list per wave (fault, variant, hold), sharded across CI jobs | `nightshift/bench/plan.py` |
+| Recorder | Clean baseline → inject → hold (health polled; first breach becomes the alert) → revert → recover → export | `nightshift/bench/recorder.py` |
+| Exporters | Prometheus range queries (15 s step), Jaeger spans (all errors + 10 % of OK, per phase), pod logs, k8s events, image digests | `nightshift/bench/exporters.py`, `metrics.yaml` |
+| Leakage guards | Flag names redacted everywhere, flagd telemetry and `feature_flag.*` attributes dropped, labels stored apart | `nightshift/bench/bundle.py` |
+| Resumable queue | Finished items are marked done; re-running a wave records only what's missing; deadline-aware | `nightshift/bench/sink.py` |
+| Publishing | Each episode is pushed to a private Hugging Face dataset as soon as it's written (labels to a separate private repo) | `HubSink` |
+| CI | `record-bench` workflow: up to 20 parallel jobs, then a manifest + coverage index | `.github/workflows/record-bench.yml` |
+
+```bash
+nightshift bench plan --wave 1 --size 160                    # what wave 1 will record
+nightshift bench record --wave 1 --size 160 --shard 0 --of 20 --out bench/out
+nightshift bench index --out bench/out                       # manifest.json + labels/coverage.json
+```
+
+To publish to Hugging Face, add a repository secret `HF_TOKEN` (a write token) and a repository variable
+`NIGHTSHIFT_HF_REPO` (e.g. `your-name/nightshift-bench`). Without them, bundles are kept as workflow artifacts.
+
 ## Quickstart
 
 ### Offline (no cluster): tests
@@ -107,7 +135,7 @@ See `infra/compose/nightshift.override.yaml`, then use `--env compose`.
 
 ## Week-1 acceptance checklist
 
-- [x] `pytest` green (36 tests, offline)
+- [x] `pytest` green (53 tests, offline)
 - [x] `nightshift chaos validate --env staging` matches the live flagd config
 - [x] `nightshift chaos health --env staging` is CLEAN after about 10 minutes of load; healthy values recorded in `docs/WEEK1.md`
 - [ ] Thresholds in `slo.yaml` tightened per service from the measured values
@@ -120,6 +148,7 @@ See `infra/compose/nightshift.override.yaml`, then use `--env compose`.
 ```
 infra/          envs.yaml, k3d cluster template, Helm overrides, up/down/port-forward/run scripts, compose override
 nightshift/     chaos/ (catalog, flags, backends, health, orchestrator, ground truth), cli.py
+nightshift/     bench/ (wave plan, recorder, exporters, bundle writer, sinks, index)
 bench/labels/   ground truth (gitignored; the answer key)
 docs/           specification PDF, LIVE.md, WEEK1.md
 tests/          offline tests with fakes for flagd, Prometheus, the clock; pinned demo flag fixture

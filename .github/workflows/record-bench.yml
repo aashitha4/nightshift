@@ -1,0 +1,130 @@
+# Record a NightShift-Bench wave: N parallel jobs, each brings up its own k3d cluster and records its
+# shard of the wave plan (nightshift bench plan). Finished episodes are marked done, so re-running the
+# same wave only records what is missing. With an HF_TOKEN secret and a NIGHTSHIFT_HF_REPO variable,
+# every finished episode is pushed to a private Hugging Face dataset as soon as it is written, and its
+# label to a separate private labels repo; otherwise everything is uploaded as workflow artifacts.
+#   gh workflow run record-bench.yml -f wave=1 -f size=160 -f shards=20
+name: record-bench
+
+on:
+  workflow_dispatch:
+    inputs:
+      wave: { description: "Wave number", required: true, default: "1" }
+      size: { description: "Episodes in the wave", default: "160" }
+      shards: { description: "Parallel jobs (max 20)", default: "20" }
+      baseline_s: { description: "Clean baseline recorded before each fault (s)", default: "600" }
+      hold: { description: "Fixed hold in seconds (empty = random 300-480)", default: "" }
+      flags: { description: "Comma list of flags (empty = all bench faults)", default: "" }
+      deadline_min: { description: "Stop starting new episodes after (min)", default: "300" }
+
+concurrency:
+  group: record-bench-wave-${{ inputs.wave }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  matrix:
+    runs-on: ubuntu-24.04
+    outputs:
+      shards: ${{ steps.m.outputs.shards }}
+    steps:
+      - id: m
+        run: echo "shards=$(python3 -c 'import json,sys; print(json.dumps(list(range(int(sys.argv[1])))))' '${{ inputs.shards }}')" >> "$GITHUB_OUTPUT"
+
+  record:
+    needs: matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        shard: ${{ fromJSON(needs.matrix.outputs.shards) }}
+    env:
+      ENV_NAME: staging
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      NIGHTSHIFT_HF_REPO: ${{ vars.NIGHTSHIFT_HF_REPO }}
+      HOLD: ${{ inputs.hold }}
+      FLAGS: ${{ inputs.flags }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare runner (disk, kernel settings, pinned kubectl/Helm/k3d)
+        run: sudo bash infra/ci/setup-runner.sh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q -e ".[bench]"
+      - name: Cluster and demo
+        run: bash infra/scripts/up.sh "$ENV_NAME"
+      - name: Record shard ${{ matrix.shard }}
+        run: |
+          mkdir -p bench/out/labels
+          bash infra/scripts/port-forward.sh "$ENV_NAME" > bench/out/port-forward-${{ matrix.shard }}.log 2>&1 &
+          PF=$!
+          trap 'kill $PF 2>/dev/null || true' EXIT
+          for _ in $(seq 1 60); do curl -fs http://127.0.0.1:19090/-/ready >/dev/null 2>&1 && break; sleep 5; done
+          nightshift chaos validate --env "$ENV_NAME"
+          nightshift bench record --env "$ENV_NAME" \
+            --wave "${{ inputs.wave }}" --size "${{ inputs.size }}" \
+            --shard "${{ matrix.shard }}" --of "${{ inputs.shards }}" \
+            --baseline-s "${{ inputs.baseline_s }}" --deadline-min "${{ inputs.deadline_min }}" \
+            ${HOLD:+--hold "$HOLD"} ${FLAGS:+--flags "$FLAGS"} \
+            --labels "bench/out/labels/ground_truth-shard-${{ matrix.shard }}.jsonl" \
+            --out bench/out 2>&1 | tee "bench/out/record-shard-${{ matrix.shard }}.log"
+          exit "${PIPESTATUS[0]}"
+      - name: Pods and events (for debugging)
+        if: always()
+        run: |
+          kubectl --context "k3d-nightshift-${ENV_NAME}" -n otel-demo get pods -o wide > "bench/out/pods-${{ matrix.shard }}.txt" 2>&1 || true
+          kubectl --context "k3d-nightshift-${ENV_NAME}" -n otel-demo get events --sort-by=.lastTimestamp > "bench/out/events-${{ matrix.shard }}.txt" 2>&1 || true
+      - name: Upload shard (labels included; no HF repo configured)
+        if: always() && env.HF_TOKEN == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-wave-${{ inputs.wave }}-shard-${{ matrix.shard }}
+          path: bench/out/
+          retention-days: 30
+      - name: Upload shard (without labels; they are in the private HF labels repo)
+        if: always() && env.HF_TOKEN != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-wave-${{ inputs.wave }}-shard-${{ matrix.shard }}
+          path: |
+            bench/out/
+            !bench/out/labels/
+          retention-days: 30
+
+  index:
+    needs: record
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q -e ".[bench]"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bench-wave-${{ inputs.wave }}-shard-*
+          path: bench/out
+          merge-multiple: true
+      - name: Manifest and coverage
+        run: |
+          nightshift bench index --out bench/out | tee coverage.txt
+          {
+            echo "## NightShift-Bench wave ${{ inputs.wave }}"
+            echo '```'; cat coverage.txt; echo '```'
+            for f in bench/out/summary-*.json; do
+              echo "### $(basename "$f")"; echo '```'; python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); [print(r["item"], r["final_status"], len(r["attempts"])) for r in s["recorded"]]; print("stopped:", s["stopped"])' "$f"; echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-wave-${{ inputs.wave }}-index
+          path: |
+            bench/out/manifest.json
+            bench/out/summary-*.json
+          retention-days: 30
