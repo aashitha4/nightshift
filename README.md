@@ -111,7 +111,7 @@ See `infra/compose/nightshift.override.yaml`, then use `--env compose`.
 - [x] `nightshift chaos health --env staging` is CLEAN after about 10 minutes of load; healthy values recorded in `docs/WEEK1.md`
 - [ ] Thresholds in `slo.yaml` tightened per service from the measured values
 - [x] `nightshift chaos cycle --env staging` → **5/5 episodes completed** and back to a clean baseline (live-week1 workflow, 18 Dec 2026)
-- [ ] Each fault seen in Grafana or Jaeger (screenshot per fault in `docs/WEEK1.md`); `adFailure` didn't show in the health check
+- [ ] Each fault seen in Grafana or Jaeger (screenshot per fault in `docs/WEEK1.md`); run 2's impact check saw 4/5, not `kafkaQueueProblems`
 - [ ] Check whether `valkeyMemoryPressure` recovers without a restart; update `faults.yaml`
 
 ## Layout

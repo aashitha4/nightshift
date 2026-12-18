@@ -44,16 +44,40 @@ ratio and frontend p95 up to 15 s.
 
 Result: **5/5 completed and back to a clean baseline.** Screenshots per fault still to do.
 
+Run 2 (same 5 faults, with the end-of-hold impact check): **5/5 completed**, impact visible for 4/5.
+
+| Flag | Recovery (s) | Impact at end of hold |
+|---|---|---|
+| adFailure | 255 | ad error ratio 0.066 |
+| paymentFailure | 300 | payment and checkout error ratio 0.098 |
+| productCatalogLockContention | 300 | product-catalog p95 4.4 s; recommendation errors 14 %, p95 4.0 s |
+| kafkaQueueProblems | 0 | **not visible** (no SLO covers fraud-detection) |
+| imageSlowLoad | 180 | frontend-proxy p95 4.5 s |
+
 ## Findings to carry forward
 
 - valkeyMemoryPressure: recovers without restart? (yes/no → update faults.yaml). Not tested yet.
 - Faults that took longer than expected to show or clear: recovery time is mostly the 5-minute health window
   draining (paymentFailure 210 s, productCatalogLockContention 240 s, imageSlowLoad 180 s).
-- **adFailure never tripped the health check**, not even right after revert, although `ad` is watched and the
-  5-minute window covered the whole fault. Find out whether its errors reach `ad`'s server spans (gRPC status) or
-  only show on the frontend side, before recording it for the bench.
-- **Jaeger was OOM-killed** once (chart default 600Mi, 25000 in-memory traces), losing stored traces. Limit
-  raised to 1500Mi in `infra/helm/values-nightshift.yaml`.
+- **adFailure never tripped the health check in run 1.** Run 2 ([50241170674](https://github.com/aashitha4/nightshift/actions/runs/50241170674))
+  added an impact check at the end of each hold and saved Prometheus and log evidence. What it showed:
+  - The errors do reach the metrics: `oteldemo.AdService/GetAds` server spans had 9 `STATUS_CODE_ERROR`, matching
+    the 9 "GetAds Failed" log lines, and the impact check saw ad at a 6.6 % error ratio.
+  - The ad service resolved flags over RPC only **5 times in the whole run**, although every GetAds call evaluates
+    3 flags. It serves flags from a local cache and relies on flagd's event stream to invalidate it, and that
+    stream errored 4 times (`flagd.evaluation.v2.Service/EventStream`, `STATUS_CODE_ERROR`).
+  - Most likely cause for run 1 (not proven, since run 1 kept no logs): the stream was down when the flag
+    changed, so ad kept serving the cached "off". The orchestrator's OFREP check proves what **flagd** serves,
+    not what each **service** has applied.
+  - Low volume adds noise: ad only gets ~0.3 requests/s, so a 3-minute fault produces ~6 errors on average.
+  - The impact check now catches this case: such an episode is logged and labelled `impact_visible: false`.
+    The week-2 recorder should treat it as `no_effect` (retry or drop it), and longer holds or more load on ad
+    would make the signal steadier.
+- **kafkaQueueProblems is invisible to the SLOs** (run 2: "NOT VISIBLE"). fraud-detection is a Kafka consumer
+  with no server spans and isn't in `slo.yaml`. It needs a consumer-lag or consumer-span signal in week 2.
+- Recovery times in run 2 were 180–300 s for every visible fault: that is the 5-minute health window draining.
+- **Jaeger was OOM-killed** once in run 1 (chart default 600Mi, 25000 in-memory traces), losing stored traces.
+  Limit raised to 1500Mi in `infra/helm/values-nightshift.yaml`. Run 2: no restarts, 405Mi in use at the end.
 - Thresholds are still the defaults. Healthy p95 is under 50 ms for most services, so they can be tightened
   per service after a few more runs.
 - Anything that surprised you (these become interview stories):
