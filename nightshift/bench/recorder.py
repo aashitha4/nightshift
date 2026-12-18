@@ -117,6 +117,12 @@ class Recorder:
             summary["stopped"] = "baseline never became clean"
             summary["left"] = [i.episode_id for i in todo]
             return summary
+        if todo and self.jaeger is not None and hasattr(self.jaeger, "detect"):
+            try:
+                prefix, flavor = self.jaeger.detect()
+                self.log(f"  traces: Jaeger {flavor} API at {self.jaeger.base_url}{prefix}")
+            except Exception as exc:
+                self.log(f"  ! traces unavailable, bundles will have no spans: {exc}")
         for n, item in enumerate(todo):
             left = self._time_left()
             need = self.s.baseline_s + item.hold_s + 900  # + recovery and export

@@ -12,6 +12,7 @@ envs:
     ofrep_url: http://127.0.0.1:18016
     prom_url: http://127.0.0.1:19090
     ui_url: http://127.0.0.1:18080        # frontend-proxy: shop, /grafana, /jaeger/ui, /feature
+    jaeger_url: http://127.0.0.1:16686    # Jaeger query service, direct
 
   prod-sim:
     kind: kubernetes
@@ -20,6 +21,7 @@ envs:
     ofrep_url: http://127.0.0.1:28016
     prom_url: http://127.0.0.1:29090
     ui_url: http://127.0.0.1:28080
+    jaeger_url: http://127.0.0.1:26686
 
   compose:
     kind: compose

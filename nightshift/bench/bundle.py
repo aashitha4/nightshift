@@ -57,7 +57,9 @@ class Redactor:
         return out
 
     def logs(self, rows: list[Row]) -> list[Row]:
-        return [{**r, "message": self.text(r["message"])} for r in rows if r["service"] not in HIDDEN_SERVICES]
+        # lines about flag evaluations are dropped whole: even redacted, they point at the injection
+        return [{**r, "message": self.text(r["message"])} for r in rows
+                if r["service"] not in HIDDEN_SERVICES and "feature_flag" not in (r["message"] or "").lower()]
 
 
 def _write_parquet(path: Path, kind: str, rows: list[Row]) -> None:

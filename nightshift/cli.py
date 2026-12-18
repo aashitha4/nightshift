@@ -220,7 +220,7 @@ def cmd_bench_record(args: argparse.Namespace) -> int:
                                 deadline_s=args.deadline_min * 60 if args.deadline_min else None,
                                 extra_meta={"shard": args.shard, "of": args.of})
     rec = Recorder(orch, orch.catalog, out, settings, prom=PrometheusExporter(env["prom_url"]),
-                   jaeger=JaegerExporter(env["ui_url"].rstrip("/") + "/jaeger/ui"), k8s=k8s, sink=sink)
+                   jaeger=JaegerExporter(env.get("jaeger_url") or env["ui_url"]), k8s=k8s, sink=sink)
     summary = rec.record(items)
     out.mkdir(parents=True, exist_ok=True)
     (out / f"summary-wave{args.wave:02d}-shard{args.shard:02d}.json").write_text(
