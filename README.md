@@ -68,7 +68,8 @@ flagd. Week 1 makes those failures **controllable and recorded**:
 - Injecting a fault that is already active is a no-op. Multi-fault needs `--allow-multi`.
 - Every episode, failed ones included, is written to the ground-truth log.
 - At the end of each hold it records which services breach their SLOs (`impact`). A fault that ran but
-  shows no impact on its root-cause or affected services is flagged as a weak bench sample.
+  shows no impact on its root-cause or affected services ends `no_effect` (safe, but not a bench sample)
+  and is retried once (`--retries`). Kafka consumers are measured on their consumer spans.
 
 ## Quickstart
 
@@ -106,7 +107,7 @@ See `infra/compose/nightshift.override.yaml`, then use `--env compose`.
 
 ## Week-1 acceptance checklist
 
-- [x] `pytest` green (33 tests, offline)
+- [x] `pytest` green (36 tests, offline)
 - [x] `nightshift chaos validate --env staging` matches the live flagd config
 - [x] `nightshift chaos health --env staging` is CLEAN after about 10 minutes of load; healthy values recorded in `docs/WEEK1.md`
 - [ ] Thresholds in `slo.yaml` tightened per service from the measured values

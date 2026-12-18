@@ -89,6 +89,8 @@ jobs:
           prom frontend-ad-calls 'sum by (span_name, span_kind, status_code) (increase(traces_span_metrics_calls_total{service_name="frontend", span_name=~"(?i).*ad.*"}[3h]))'
           prom server-calls 'sum by (service_name, status_code) (increase(traces_span_metrics_calls_total{span_kind="SPAN_KIND_SERVER"}[3h]))'
           prom jaeger-restarts 'kube_pod_container_status_restarts_total{container=~".*jaeger.*"}'
+          prom fraud-calls 'sum by (span_name, span_kind, status_code) (increase(traces_span_metrics_calls_total{service_name="fraud-detection"}[3h]))'
+          prom lag-metric-names 'count by (__name__) ({__name__=~"(?i).*(kafka|consumer).*lag.*"})'
           # Did the ad service actually throw while adFailure was on?
           kubectl --context "$CTX" -n otel-demo logs deploy/ad --tail=-1 >"$D/logs-ad-full.txt" 2>&1 || true
           grep -c "GetAds Failed" "$D/logs-ad-full.txt" >"$D/ad-getads-failed-count.txt" || true

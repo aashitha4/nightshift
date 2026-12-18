@@ -72,6 +72,12 @@ class SloConfig:
     def threshold(self, service: str, key: str) -> float:
         return float(self.services.get(service, {}).get(key, self.defaults[key]))
 
+    def span_kind(self, service: str) -> str:
+        return str(self.services.get(service, {}).get("span_kind", "SPAN_KIND_SERVER"))
+
+    def optional(self, service: str) -> bool:
+        return bool(self.services.get(service, {}).get("optional", False))
+
 
 class PrometheusHealthChecker:
     def __init__(self, base_url: str, slo: SloConfig | None = None, timeout_s: float = 10.0,
@@ -102,12 +108,16 @@ class PrometheusHealthChecker:
 
     def check(self) -> HealthReport:
         w = self.slo.window
-        errors = self._query(self.slo.error_ratio_query.format(window=w))
-        p95 = self._query(self.slo.p95_query.format(window=w))
+        errors: dict[str, dict[str, float]] = {}
+        p95: dict[str, dict[str, float]] = {}
+        for kind in dict.fromkeys(self.slo.span_kind(s) for s in self.slo.services):  # one query pair per kind
+            errors[kind] = self._query(self.slo.error_ratio_query.format(window=w, span_kind=kind))
+            p95[kind] = self._query(self.slo.p95_query.format(window=w, span_kind=kind))
         report = []
         for service in self.slo.services:
-            sh = ServiceHealth(service, errors.get(service), p95.get(service))
-            if sh.error_ratio is None and sh.p95_ms is None:
+            kind = self.slo.span_kind(service)
+            sh = ServiceHealth(service, errors[kind].get(service), p95[kind].get(service))
+            if sh.error_ratio is None and sh.p95_ms is None and not self.slo.optional(service):
                 sh.problems.append("no span metrics in window (service down, or no traffic?)")
             max_err = self.slo.threshold(service, "max_error_ratio")
             max_p95 = self.slo.threshold(service, "max_p95_ms")

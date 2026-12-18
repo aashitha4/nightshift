@@ -126,12 +126,12 @@ def test_impact_is_recorded_at_the_end_of_the_hold(rig, catalog):
     orch = rig.make()
     rec = orch.run_episode(*parse_flag_spec("paymentFailure:50%", catalog), hold_s=30)
     assert rec.status == "completed"
-    assert rec.impact == {"checkout": ["error ratio 0.300 > 0.02"]}
+    assert rec.impact == {"checkout": ["error ratio 0.300 > 0.02"], "payment": ["error ratio 0.300 > 0.02"]}
     assert rec.impact_visible is True
     assert rig.labels.read_all()[-1].impact_visible is True
 
 
-def test_fault_with_no_visible_impact_is_flagged_but_still_completes(rig, catalog):
+def test_fault_with_no_visible_impact_ends_no_effect(rig, catalog):
     class Blind:  # health never changes: the fault is invisible to the SLOs
         def check(self):
             from nightshift.chaos.health import HealthReport, ServiceHealth
@@ -140,7 +140,7 @@ def test_fault_with_no_visible_impact_is_flagged_but_still_completes(rig, catalo
     rig.health = Blind()
     orch = rig.make()
     rec = orch.run_episode(*parse_flag_spec("adFailure", catalog), hold_s=30)
-    assert rec.status == "completed"
+    assert rec.status == "no_effect" and rec.reverted_at and rec.recovered_at
     assert rec.impact == {} and rec.impact_visible is False
     assert any("no visible impact" in line for line in rig.logs)
 
@@ -162,4 +162,40 @@ def test_a_broken_impact_check_does_not_skip_the_revert(rig, catalog):
     assert rec.reverted_at is not None and rec.impact is None
     assert rec.status == "completed"  # a failed measurement is noted, not treated as a failed episode
     assert any("impact check failed" in n for n in rec.notes)
+    assert active_faults(rig.store.config, catalog) == {}
+
+
+class _BlindFor:
+    """Health that is blind to faults for the first `n` impact checks, then sees the root cause."""
+
+    def __init__(self, rig, catalog, n):
+        self.rig, self.catalog, self.n = rig, catalog, n
+
+    def check(self):
+        from nightshift.chaos.health import HealthReport, ServiceHealth
+        active = active_faults(self.rig.store.config, self.catalog)
+        if active and self.n > 0:
+            self.n -= 1
+            return HealthReport([])
+        return HealthReport([ServiceHealth(self.catalog.get(f).root_cause_service, 0.3, 100.0, ["bad"])
+                             for f in active])
+
+
+def test_cycle_retries_a_no_effect_episode_and_keeps_going(rig, catalog):
+    rig.health = _BlindFor(rig, catalog, n=1)
+    result = rig.make().cycle(specs(catalog, ["adFailure", "paymentFailure"]), hold_s=10)
+    assert result.ok and not result.stopped_early
+    assert [(r.flag, r.status) for r in result.records] == [
+        ("adFailure", "no_effect"), ("adFailure", "completed"), ("paymentFailure", "completed")]
+    assert [r.flag for r in result.usable] == ["adFailure", "paymentFailure"]
+    assert any("retrying adFailure" in line for line in rig.logs)
+    assert len(rig.labels.read_all()) == 3                     # the no_effect attempt is kept in the log
+
+
+def test_fault_that_never_shows_is_given_up_after_the_retries(rig, catalog):
+    rig.health = _BlindFor(rig, catalog, n=10)
+    result = rig.make(no_effect_retries=2).cycle(specs(catalog, ["adFailure", "paymentFailure"]), hold_s=10)
+    assert result.ok                                           # safe: everything reverted and recovered
+    assert [r.status for r in result.records] == ["no_effect"] * 3 + ["no_effect"] * 3
+    assert result.usable == []
     assert active_faults(rig.store.config, catalog) == {}

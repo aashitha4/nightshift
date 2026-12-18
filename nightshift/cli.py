@@ -61,7 +61,8 @@ def build(args: argparse.Namespace) -> Orchestrator:
     verifier = None if args.no_verify else OfrepVerifier(env["ofrep_url"])
     health = None if args.skip_health else PrometheusHealthChecker(env["prom_url"], SloConfig.load(args.slo))
     settings = Settings(env=env["name"], is_kubernetes=env["kind"] == "kubernetes",
-                        recovery_timeout_s=args.recovery_timeout, allow_multi=args.allow_multi)
+                        recovery_timeout_s=args.recovery_timeout, allow_multi=args.allow_multi,
+                        no_effect_retries=getattr(args, "retries", 1))
     return Orchestrator(store, catalog, GroundTruthLog(args.labels), verifier=verifier, health=health,
                         restarter=restarter, settings=settings)
 
@@ -157,10 +158,15 @@ def cmd_cycle(args: argparse.Namespace) -> int:
     if result.stopped_early:
         print(f"\n✗ stopped early: {result.reason}")
     else:
-        print(f"\n✓ {len(result.records)}/{len(specs)} episodes completed and returned to a clean baseline")
-    hidden = [r.flag for r in result.records if r.impact_visible is False]
+        print(f"\n✓ {len(result.records)} episodes for {len(specs)} faults, all reverted and back to a clean baseline")
+        if any(r.impact_visible is not None for r in result.records):
+            seen = {r.flag for r in result.records if r.impact_visible}
+            print(f"  impact seen (usable for the bench): {len(seen)}/{len(specs)} faults")
+        else:
+            print("  impact not measured (no health checker)")
+    hidden = sorted({r.flag for r in result.records if r.status == "no_effect"} - {r.flag for r in result.usable})
     if hidden:
-        print(f"! no SLO impact seen while on: {', '.join(hidden)} (weak bench samples until explained)")
+        print(f"! no SLO impact seen on any attempt: {', '.join(hidden)} (not usable as bench samples)")
     return 0 if result.ok else 1
 
 
@@ -215,6 +221,7 @@ def make_parser() -> argparse.ArgumentParser:
     common(sp)
     sp.add_argument("--flags", default=None, help="comma list of flag[:variant] (default: week-1 set of 5)")
     sp.add_argument("--hold", type=float, default=180.0, help="seconds each fault stays on")
+    sp.add_argument("--retries", type=int, default=1, help="extra attempts for an episode with no visible impact")
     sp.set_defaults(fn=cmd_cycle)
     return p
 
