@@ -51,21 +51,27 @@ class PrometheusExporter:
     def _get(self, path: str, params: dict[str, Any]) -> Any:
         try:
             resp = self.client.get(f"{self.base_url}{path}", params=params)
-            resp.raise_for_status()
             body = resp.json()
         except (httpx.HTTPError, ValueError) as exc:
             raise BackendError(f"Prometheus {path} failed: {exc}") from exc
-        if body.get("status") != "success":
-            raise BackendError(f"Prometheus error: {body.get('error')}")
+        if resp.status_code >= 400 or body.get("status") != "success":
+            raise BackendError(f"Prometheus {path} {resp.status_code}: {body.get('errorType')}: {body.get('error')}")
         return body["data"]
 
-    def export(self, start: datetime, end: datetime) -> tuple[list[Row], dict[str, int]]:
-        """Rows (ts, query, labels, value) for every query; and series count per query (0 = not on this build)."""
+    def export(self, start: datetime, end: datetime) -> tuple[list[Row], dict[str, int], list[str]]:
+        """Rows (ts, query, labels, value); series count per query (0 = not on this build); and errors.
+        A query Prometheus rejects is reported and skipped, so one bad query can't empty the whole bundle."""
         rows: list[Row] = []
         counts: dict[str, int] = {}
+        errors: list[str] = []
         for name, promql in self.spec.queries.items():
-            data = self._get("/api/v1/query_range", {"query": promql, "start": _ts(start), "end": _ts(end),
-                                                      "step": self.spec.step_s})
+            try:
+                data = self._get("/api/v1/query_range", {"query": promql, "start": _ts(start), "end": _ts(end),
+                                                          "step": self.spec.step_s})
+            except BackendError as exc:
+                counts[name] = -1
+                errors.append(f"metrics/{name}: {exc}"[:400])
+                continue
             counts[name] = len(data["result"])
             for series in data["result"]:
                 labels = json.dumps(series["metric"], sort_keys=True)
@@ -73,7 +79,7 @@ class PrometheusExporter:
                     value = float(v)
                     if value == value:  # drop NaN
                         rows.append({"ts": float(t), "query": name, "labels": labels, "value": value})
-        return rows, counts
+        return rows, counts, errors
 
     def metric_names(self) -> list[str]:
         return list(self._get("/api/v1/label/__name__/values", {}))
@@ -262,6 +268,8 @@ def topology(spans: list[Row]) -> dict[str, Any]:
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _SEVERITY = re.compile(r"\b(FATAL|CRITICAL|ERROR|ERR|WARN(?:ING)?|INFO|DEBUG|TRACE)\b", re.I)
+_DOTNET = re.compile(r"^\s*(fail|warn|info|crit|dbug|trce):")  # Microsoft.Extensions.Logging console format
+_DOTNET_SEV = {"fail": "ERROR", "warn": "WARN", "info": "INFO", "crit": "FATAL", "dbug": "DEBUG", "trce": "TRACE"}
 _TRACE_ID = re.compile(r"trace[_-]?id[\"'=: ]+([0-9a-f]{32})", re.I)
 _SEV_NORMAL = {"ERR": "ERROR", "WARNING": "WARN", "CRITICAL": "FATAL"}
 
@@ -273,8 +281,9 @@ def parse_log_line(pod: str, container: str, line: str) -> Row | None:
         ts = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
     except ValueError:
         return None
-    sev = _SEVERITY.search(msg)
-    severity = sev.group(1).upper() if sev else ""
+    dotnet = _DOTNET.match(msg)
+    sev = None if dotnet else _SEVERITY.search(msg)
+    severity = _DOTNET_SEV[dotnet.group(1)] if dotnet else (sev.group(1).upper() if sev else "")
     tid = _TRACE_ID.search(msg)
     return {"ts": ts.timestamp(), "pod": pod, "container": container,
             "service": pod.rsplit("-", 2)[0] if pod.count("-") >= 2 else pod,

@@ -78,11 +78,14 @@ def sha256(path: Path) -> str:
 
 def write_bundle(root: Path, episode_id: str, *, meta: dict[str, Any], alert: dict[str, Any] | None,
                  metrics: list[Row], spans: list[Row], logs: list[Row], events: list[Row],
-                 topology: dict[str, Any], label: dict[str, Any], redactor: Redactor) -> dict[str, Any]:
+                 topology: dict[str, Any] | None, label: dict[str, Any], redactor: Redactor) -> dict[str, Any]:
     """Write the bundle and its sealed label. Returns a manifest entry (files, sizes, checksums)."""
     ep = root / "episodes" / episode_id
     ep.mkdir(parents=True, exist_ok=True)
     spans, logs = redactor.spans(spans), redactor.logs(logs)
+    if topology is None:  # built from the redacted spans, so hidden services never appear as graph nodes
+        from .exporters import topology as build_topology
+        topology = build_topology(spans)
     _write_parquet(ep / "metrics.parquet", "metrics", metrics)
     _write_parquet(ep / "traces.parquet", "traces", spans)
     _write_parquet(ep / "logs.parquet", "logs", logs)

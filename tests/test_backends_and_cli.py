@@ -129,7 +129,7 @@ def test_consumer_services_are_measured_on_consumer_spans_and_may_be_optional():
         transport=httpx.MockTransport(handler)))
     by = {s.service: s for s in checker.check().services}
     assert len(seen) == 4                                           # server and consumer query pairs
-    assert by["fraud-detection"].problems == ["p95 3200 ms > 1500 ms"]
+    assert by["fraud-detection"].problems == ["p95 3200 ms > 500 ms"]
 
     def empty(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=prom_vector({}))

@@ -20,7 +20,7 @@ from ..chaos.catalog import Catalog
 from ..chaos.groundtruth import GroundTruthRecord, utcnow
 from ..chaos.orchestrator import SAFE_END, Orchestrator, OrchestratorError
 from .bundle import Redactor, write_bundle
-from .exporters import JaegerExporter, K8sExporter, PrometheusExporter, topology
+from .exporters import JaegerExporter, K8sExporter, PrometheusExporter
 from .plan import PlanItem
 from .sink import LocalSink, Sink
 
@@ -191,7 +191,9 @@ class Recorder:
 
         metrics, series = ([], {})
         if self.prom:
-            metrics, series = self._safe(errors, "metrics", lambda: self.prom.export(start, end), ([], {}))
+            metrics, series, metric_errors = self._safe(errors, "metrics", lambda: self.prom.export(start, end),
+                                                        ([], {}, []))
+            errors.extend(metric_errors)
         logs = self._safe(errors, "logs", lambda: self.k8s.logs(start, end), []) if self.k8s else []
         events = self._safe(errors, "events", lambda: self.k8s.events(start, end), []) if self.k8s else []
         digests = self._safe(errors, "image digests", self.k8s.image_digests, {}) if self.k8s else {}
@@ -221,7 +223,7 @@ class Recorder:
                  "intensity": item.variant, "hold_s": item.hold_s,
                  "window": meta["window"], "alert": alert}
         entry = write_bundle(self.out, episode_id, meta=meta, alert=alert, metrics=metrics, spans=spans, logs=logs,
-                             events=events, topology=topology(spans), label=label, redactor=self.redactor)
+                             events=events, topology=None, label=label, redactor=self.redactor)
         self.log(f"  ▣ {episode_id}: bundle {entry['bytes'] / 1e6:.1f} MB ({len(metrics)} metric points, "
                  f"{len(spans)} spans, {len(logs)} log lines){' with export errors' if errors else ''}")
         self._safe(errors, "publish", lambda: self.sink.publish(self.out, episode_id), None)
