@@ -113,7 +113,8 @@ def test_slo_queries_render_valid_promql():
 
 def test_consumer_services_are_measured_on_consumer_spans_and_may_be_optional():
     slo = SloConfig.load()
-    assert slo.span_kind("fraud-detection") == "SPAN_KIND_CONSUMER" and slo.optional("fraud-detection")
+    assert slo.span_kind("fraud-detection") == "SPAN_KIND_CONSUMER" and not slo.optional("fraud-detection")
+    slo.services["fraud-detection"]["optional"] = True               # exercise the optional path
     seen: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
