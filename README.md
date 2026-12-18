@@ -93,7 +93,7 @@ nightshift chaos cycle  --env staging    # week-1 acceptance: 5 faults, inject -
 nightshift chaos labels                  # ground-truth summary
 ```
 
-Or all of it in one go: `bash infra/scripts/run-week1.sh staging`. Open `http://127.0.0.1:18080/grafana` while
+Or all of it in one go: `bash infra/scripts/run-week1.sh staging`, or on GitHub with the **live-week1** workflow (Actions tab). Open `http://127.0.0.1:18080/grafana` while
 the cycle runs and watch each fault appear and clear.
 
 ### Live (Docker Compose, lighter)

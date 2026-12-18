@@ -8,11 +8,13 @@ free disk. Everything else (tests, replays, the agent against recorded episodes)
 Standard runners for public repositories have 4 CPUs, 16 GB RAM and 14 GB SSD, with jobs of up to 6 hours. That
 fits one env with OpenSearch disabled, after deleting the preinstalled SDKs the image ships with to free disk.
 
-Planned workflows (spec section 15):
+Workflows:
 
-- `live-week1.yml`: the week-1 acceptance run (`infra/scripts/run-week1.sh staging`) with results uploaded as an artifact
-- `record-bench.yml`: 20 parallel jobs recording NightShift-Bench episodes and pushing them to Hugging Face
-- `nightly-live.yml`: one closed-loop episode per night against a live cluster
+- `live-week1.yml` (ready): the week-1 acceptance run (`infra/scripts/run-week1.sh staging`). Start it from the
+  Actions tab, or `gh workflow run live-week1.yml -f hold=180`. Health snapshots, the cycle log, the ground-truth
+  labels and cluster diagnostics are uploaded as an artifact, pass or fail, and summarised on the run page.
+- `record-bench.yml` (planned): 20 parallel jobs recording NightShift-Bench episodes and pushing them to Hugging Face
+- `nightly-live.yml` (planned): one closed-loop episode per night against a live cluster
 
 ## Option 2: GitHub Codespaces (interactive debugging)
 
