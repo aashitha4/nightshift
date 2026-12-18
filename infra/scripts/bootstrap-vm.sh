@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# One-time setup of a fresh Ubuntu 24.04 (x86_64) VM for NightShift's live mode.
+# One-time setup of a fresh Ubuntu 24.04 (x86_64) machine with 16 GB RAM or more, for NightShift live mode.
 # Installs Docker (Ubuntu package), plus pinned and checksum-verified kubectl, Helm and k3d, and Python
 # tooling. Safe to re-run.
-# Usage (on the VM): sudo bash infra/scripts/bootstrap-vm.sh
+# Usage: sudo bash infra/scripts/bootstrap-vm.sh
 set -euo pipefail
 
 KUBECTL_VERSION="v1.37.3"   # matches the k3s image pinned in infra/k3d/cluster.yaml

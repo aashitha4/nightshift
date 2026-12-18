@@ -10,6 +10,10 @@ Every result NightShift publishes is tied to these. Change one, then note the da
 | Flag file (k8s) | `/app/data/demo.flagd.json` in the `flagd-ui` sidecar of `deploy/flagd` (= `/etc/flagd` in flagd) | chart values `components.flagd` |
 | Flag file (compose) | `src/flagd/demo.flagd.json` in the demo repo, bind-mounted to `/etc/flagd` | demo `compose.yaml` |
 | Span metrics | `traces_span_metrics_calls_total`, `traces_span_metrics_duration_milliseconds_bucket` | demo Grafana spanmetrics dashboard |
+| k3s (cluster image) | `rancher/k3s:v1.37.3-k3s1` | `infra/k3d/cluster.yaml` |
+| kubectl | v1.37.3 (sha256 checked) | `infra/scripts/bootstrap-vm.sh` |
+| Helm | v3.22.2 (sha256 checked) | `infra/scripts/bootstrap-vm.sh` |
+| k3d | v5.9.0 (sha256 checked) | `infra/scripts/bootstrap-vm.sh` |
 | Python | ≥ 3.11 (developed on 3.13) | |
 
 ## Changes to the stock demo

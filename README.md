@@ -1,16 +1,50 @@
 # NightShift
 
-**An on-call SRE agent for real microservice incidents.** It diagnoses what broke with evidence it can check,
-fixes things only with human approval, and verifies that the system recovered.
+**An open-weights on-call SRE agent for real microservice incidents.** It diagnoses what broke with evidence it
+can check, proposes a fix that a policy engine and a human must approve, and verifies that the system recovered.
+The model behind it is trained with reinforcement learning on incidents NightShift records itself.
 
-> Status: **week 1 of 12**: the target system and the chaos orchestrator. The agent comes in week 4.
-> Full specification: [docs/NightShift_Project_Spec.pdf](docs/NightShift_Project_Spec.pdf).
+> Status: **week 1 of 12**: the target system and the chaos orchestrator are built and tested offline.
+> Full specification and build guide: [docs/NightShift_Project_Spec.pdf](docs/NightShift_Project_Spec.pdf) (v3).
+
+## What it will be
+
+| Part | What it is |
+|---|---|
+| **Target system** | The [OpenTelemetry Astronomy Shop](https://opentelemetry.io/docs/demo/): ~20 services, Kafka, Valkey, Postgres, full Prometheus/Jaeger telemetry, on k3d |
+| **NightShift-Bench** | 300 labelled incidents recorded on throwaway Kubernetes clusters across 20 parallel GitHub Actions jobs, from flagd flags, Kubernetes-native faults and Chaos Mesh. Released on Hugging Face with a datasheet |
+| **obs-mcp** | Remote MCP server (Streamable HTTP, OAuth with audience and scope checks, tenant isolation) serving the same telemetry tools over live clusters and recorded episodes |
+| **Agent** | LangGraph investigation: triage, four parallel specialists, a code-based judge that verifies every cited fact, a hypothesis tester, an LLM-free policy engine, approval gate, executor and SLO check |
+| **Model** | A ~30B open teacher; rejection-sampling distillation into Qwen3-4B; then GRPO with rewards computed from the sealed ground-truth labels |
+| **Incident memory** | Hybrid retrieval over runbooks and postmortems (BM25 + dense + RRF + cross-encoder, contextual chunk headers), with its own retrieval eval |
+| **Evaluation** | 7 systems (incl. classic RCA baselines and a DSPy-optimized prompt baseline), 3 trials each, pass^k, CIs, paired tests, calibration, an unseen-fault-family split, a red-team suite and a resilience suite |
+| **Serving** | vLLM vs llama.cpp, FP16/AWQ/GGUF, speculative decoding, an "incident storm" load test |
+| **Showcase** | Incident Theater on GitHub Pages: replays of every run, plus the 1.7B model running live in the browser (WebLLM) |
+
+Design rules: **LLM proposes, code decides** · **tools crunch numbers, LLMs reason** · **live and replay share one
+interface** · **grade outcomes, not transcripts** · **escalation is a valid answer**.
+
+## Roadmap
+
+| Week | Milestone |
+|---|---|
+| 1 | ✅ Fault catalog, chaos orchestrator, ground-truth log, CLI, tests, CI · ⏳ live 5-fault acceptance run |
+| 2 | Recorder on GitHub Actions: episode bundles, resumable queue, Hugging Face push |
+| 3 | Replay backend, obs-mcp v0 (OAuth, tenants, signed evidence), deterministic analyzers |
+| 4 | **MVP**: agent v0 on base Qwen3-4B, tracing, rule and PageRank baselines, first results table on Pages |
+| 5 | Kubernetes-native faults + Chaos Mesh, 300 episodes, frozen splits, dataset v1.0 |
+| 6 | Judge, hypothesis tester, policy, approval, executor, resilience layer, nightly closed loop |
+| 7 | Incident memory RAG and its retrieval eval |
+| 8 | DSPy baseline, teacher generation, rejection sampling, SFT |
+| 9 | GRPO with verifiable rewards and reward-hacking checks |
+| 10 | Full evaluation, judge calibration, red-team suite |
+| 11 | Serving study, quantized releases, WebLLM build |
+| 12 | Incident Theater, write-up, video, upstream PRs |
 
 ## What week 1 builds
 
-NightShift is graded against a real system, the [OpenTelemetry Astronomy Shop](https://opentelemetry.io/docs/demo/)
-(demo 3.2.0, Helm chart 0.43.1), which ships 22 failure flags served by flagd. Week 1 makes those failures
-**controllable and recorded**:
+NightShift is graded against a real system (demo 3.2.0, Helm chart 0.43.1), which ships 22 failure flags served by
+flagd. Week 1 makes those failures **controllable and recorded**:
 
 | Piece | What it does | Where |
 |---|---|---|
@@ -45,10 +79,9 @@ nightshift chaos list          # the fault catalog
 
 ### Live (k3d)
 
-Needs Docker, [k3d](https://k3d.io), kubectl and Helm, plus about **6-8 GB free RAM per env** (the demo itself
-asks for about 6 GB). Two envs need a 16-32 GB machine; a laptop with less should use a cloud VM
-(step by step in [docs/VM.md](docs/VM.md), with `infra/scripts/bootstrap-vm.sh` and the one-shot
-`infra/scripts/run-week1.sh`). All scripts are bash (Linux, macOS, WSL2).
+Needs Docker, [k3d](https://k3d.io), kubectl and Helm, and about **16 GB RAM** for one env (the demo itself asks
+for about 6 GB). Where to run it: a GitHub Actions runner, a 4-core Codespace, or any Linux machine. See
+[docs/LIVE.md](docs/LIVE.md). All scripts are bash (Linux, macOS, WSL2).
 
 ```bash
 infra/scripts/up.sh staging              # k3d cluster nightshift-staging + demo in namespace otel-demo
@@ -60,7 +93,8 @@ nightshift chaos cycle  --env staging    # week-1 acceptance: 5 faults, inject -
 nightshift chaos labels                  # ground-truth summary
 ```
 
-Open `http://127.0.0.1:18080/grafana` while the cycle runs and watch each fault appear and clear.
+Or all of it in one go: `bash infra/scripts/run-week1.sh staging`. Open `http://127.0.0.1:18080/grafana` while
+the cycle runs and watch each fault appear and clear.
 
 ### Live (Docker Compose, lighter)
 
@@ -69,20 +103,20 @@ See `infra/compose/nightshift.override.yaml`, then use `--env compose`.
 
 ## Week-1 acceptance checklist
 
-- [ ] `pytest` green
+- [x] `pytest` green (30 tests, offline)
 - [ ] `nightshift chaos validate --env staging` matches the live flagd config
 - [ ] `nightshift chaos health --env staging` is CLEAN after about 10 minutes of load; thresholds in `slo.yaml` calibrated (about 2x the healthy values) and recorded in `docs/WEEK1.md`
 - [ ] `nightshift chaos cycle --env staging` → **5/5 episodes completed** and back to a clean baseline
 - [ ] Each fault seen in Grafana or Jaeger (screenshot per fault in `docs/WEEK1.md`)
 - [ ] Check whether `valkeyMemoryPressure` recovers without a restart; update `faults.yaml`
-- [ ] Repeat on `prod-sim` once there is room for a second cluster
 
 ## Layout
 
 ```
-infra/          envs.yaml, k3d cluster template, Helm overrides, up/down/port-forward scripts, compose override
+infra/          envs.yaml, k3d cluster template, Helm overrides, up/down/port-forward/run scripts, compose override
 nightshift/     chaos/ (catalog, flags, backends, health, orchestrator, ground truth), cli.py
 bench/labels/   ground truth (gitignored; the answer key)
+docs/           specification PDF, LIVE.md, WEEK1.md
 tests/          offline tests with fakes for flagd, Prometheus, the clock; pinned demo flag fixture
 ```
 
@@ -93,4 +127,4 @@ See `VERSIONS.md`. The flag fixture in `tests/fixtures/` is copied from open-tel
 
 ## License
 
-MIT
+[MIT](LICENSE)

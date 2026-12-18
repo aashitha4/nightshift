@@ -6,7 +6,7 @@ Fill this in from real runs. It becomes the "how the bench was built" section of
 
 | | |
 |---|---|
-| Where | (laptop / cloud VM type) |
+| Where | (GitHub Actions runner / Codespace / other machine) |
 | vCPU / RAM | |
 | Date | |
 | Envs running | staging / prod-sim |

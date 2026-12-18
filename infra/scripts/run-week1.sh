@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Week-1 acceptance run, end to end, on the VM. Start it inside tmux so it survives SSH drops:
+# Week-1 acceptance run, end to end, on any Linux machine with 16 GB RAM. Over SSH, start it in tmux:
 #   tmux new -d -s week1 'bash infra/scripts/run-week1.sh staging 2>&1 | tee runs/week1.log'
 # Steps: cluster + demo -> port-forwards -> wait for a clean baseline -> health snapshots -> 5-fault cycle.
 set -euo pipefail
