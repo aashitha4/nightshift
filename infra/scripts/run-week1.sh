@@ -53,7 +53,7 @@ fi
 
 echo "==> [5/5] week-1 cycle: 5 faults"
 set +e
-$NS chaos cycle --env "$ENV_NAME" --hold "${HOLD:-180}" | tee "$OUT/cycle.txt"
+$NS chaos cycle --env "$ENV_NAME" --hold "${HOLD:-180}" ${FLAGS:+--flags "$FLAGS"} | tee "$OUT/cycle.txt"
 code=${PIPESTATUS[0]}
 set -e
 $NS chaos labels | tee "$OUT/labels-summary.txt"

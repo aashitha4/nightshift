@@ -6,7 +6,7 @@ metadata:
   name: nightshift
 servers: 1
 agents: 0
-image: rancher/k3s:v1.37.3-k3s1   # pinned; kubectl in bootstrap-vm.sh matches
+image: rancher/k3s:v1.37.3-k3s1   # pinned; kubectl in install-tools.sh matches
 options:
   k3s:
     extraArgs:
