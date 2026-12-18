@@ -9,16 +9,19 @@ window: 5m
 queries:
   # Span metrics from the collector's spanmetrics connector (same names the demo's Grafana uses).
   error_ratio: >-
-    sum by (service_name) (rate(traces_span_metrics_calls_total{{span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}}[{window}]))
-    / sum by (service_name) (rate(traces_span_metrics_calls_total{{span_kind="SPAN_KIND_SERVER"}}[{window}]))
+    sum by (service_name) (rate(traces_span_metrics_calls_total{{span_kind="{span_kind}",status_code="STATUS_CODE_ERROR"}}[{window}]))
+    / sum by (service_name) (rate(traces_span_metrics_calls_total{{span_kind="{span_kind}"}}[{window}]))
   p95_ms: >-
-    histogram_quantile(0.95, sum by (service_name, le) (rate(traces_span_metrics_duration_milliseconds_bucket{{span_kind="SPAN_KIND_SERVER"}}[{window}])))
+    histogram_quantile(0.95, sum by (service_name, le) (rate(traces_span_metrics_duration_milliseconds_bucket{{span_kind="{span_kind}"}}[{window}])))
 
 defaults:
   max_error_ratio: 0.02
   max_p95_ms: 1500
 
-# Services on the user path that must be healthy. Add per-service overrides after calibrating.
+# Services that must be healthy. Per-service keys (all optional):
+#   max_error_ratio / max_p95_ms  override the defaults
+#   span_kind                     which spans to measure (default SPAN_KIND_SERVER)
+#   optional: true                no data in the window is not a problem (breaches still are)
 services:
   frontend:
   frontend-proxy:
@@ -30,3 +33,8 @@ services:
   ad:
   shipping:
   currency:
+  # Kafka consumer of the orders topic. It has no server spans, so it is measured on its consumer
+  # (process) spans. kafkaQueueProblems sleeps 1-5 s per record here, which shows up as consumer p95.
+  fraud-detection:
+    span_kind: SPAN_KIND_CONSUMER
+    optional: true   # until a live run confirms its consumer spans reach the span metrics

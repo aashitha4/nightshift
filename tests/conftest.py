@@ -94,7 +94,12 @@ class FakeHealth:
         if not active and self._pending > 0:
             self._pending -= 1
         problems = ["error ratio 0.300 > 0.02"] if unhealthy else []
-        return HealthReport([ServiceHealth("checkout", 0.3 if unhealthy else 0.001, 120.0, problems)])
+        report = [ServiceHealth("checkout", 0.3 if unhealthy else 0.001, 120.0, problems)]
+        for flag in active_faults(self.store.config, self.catalog):  # the fault's own service breaks too
+            svc = self.catalog.get(flag).root_cause_service
+            if svc != "checkout":
+                report.append(ServiceHealth(svc, 0.3, 120.0, ["error ratio 0.300 > 0.02"]))
+        return HealthReport(report)
 
 
 class FakeClock:

@@ -16,7 +16,9 @@ from pydantic import BaseModel, Field
 
 from .. import __version__
 
-EpisodeStatus = Literal["completed", "aborted", "revert_failed", "not_recovered", "inject_failed"]
+# no_effect: injected, reverted and recovered safely, but no SLO impact was seen while it was on, so the
+# episode is not a usable bench sample (e.g. the service never picked up the flag change).
+EpisodeStatus = Literal["completed", "no_effect", "aborted", "revert_failed", "not_recovered", "inject_failed"]
 
 
 def utcnow() -> datetime:

@@ -8,7 +8,8 @@ Rules it enforces (each one is tested):
     because every later recording would be contaminated
   * injecting a fault that is already active at that variant is a no-op (idempotent)
   * every episode, including failed ones, is written to the ground-truth log
-  * at the end of each hold the shop's health is recorded, so faults the SLOs can't see are flagged
+  * at the end of each hold the shop's health is recorded; an episode with no visible impact ends as
+    "no_effect" (safe, but not a usable bench sample) and the cycle retries it
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ from .catalog import OFF_VARIANT, Catalog, Fault
 from .flags import active_faults, all_off, config_hash, injected_variant, set_variant
 from .groundtruth import GroundTruthLog, GroundTruthRecord, utcnow
 from .health import HealthChecker, HealthReport
+
+SAFE_END = ("completed", "no_effect")
 
 
 class OrchestratorError(RuntimeError):
@@ -42,6 +45,7 @@ class Settings:
     recovery_timeout_s: float = 600.0
     recovery_poll_s: float = 15.0
     allow_multi: bool = False
+    no_effect_retries: int = 1         # extra attempts for an episode that ends no_effect
     is_kubernetes: bool = True
     demo_version: str = "3.2.0"
 
@@ -54,7 +58,12 @@ class CycleResult:
 
     @property
     def ok(self) -> bool:
-        return not self.stopped_early and all(r.status == "completed" for r in self.records)
+        """Every episode ended safely: reverted and recovered (no_effect included)."""
+        return not self.stopped_early and all(r.status in SAFE_END for r in self.records)
+
+    @property
+    def usable(self) -> list[GroundTruthRecord]:
+        return [r for r in self.records if r.status == "completed"]
 
 
 Log = Callable[[str], None]
@@ -227,7 +236,7 @@ class Orchestrator:
             self.wait_until_clean()
             rec.recovered_at = utcnow()
             if not aborted:
-                rec.status = "completed"
+                rec.status = "no_effect" if rec.impact_visible is False else "completed"
         except NotCleanError as exc:
             rec.status = "not_recovered"
             rec.notes.append(str(exc))
@@ -262,14 +271,20 @@ class Orchestrator:
         """Run episodes back to back. Stops at the first episode that leaves the shop unclean."""
         result = CycleResult()
         for fault, variant in specs:
-            try:
-                rec = self.run_episode(fault, variant, hold_s)
-            except OrchestratorError as exc:  # includes NotCleanError from preflight
-                result.stopped_early, result.reason = True, f"{fault.flag}: {exc}"
-                result.records.append(self.labels.read_all()[-1])  # episode() always logs its record
-                break
-            result.records.append(rec)
-            if rec.status != "completed":
-                result.stopped_early, result.reason = True, f"{fault.flag} ended {rec.status}: {rec.notes}"
-                break
+            for attempt in range(1 + max(0, self.s.no_effect_retries)):
+                if attempt:
+                    self.log(f"  ↻ retrying {fault.flag}={variant}: no visible impact last time "
+                             f"(attempt {attempt + 1})")
+                try:
+                    rec = self.run_episode(fault, variant, hold_s)
+                except OrchestratorError as exc:  # includes NotCleanError from preflight
+                    result.stopped_early, result.reason = True, f"{fault.flag}: {exc}"
+                    result.records.append(self.labels.read_all()[-1])  # episode() always logs its record
+                    return result
+                result.records.append(rec)
+                if rec.status not in SAFE_END:
+                    result.stopped_early, result.reason = True, f"{fault.flag} ended {rec.status}: {rec.notes}"
+                    return result
+                if rec.status == "completed":
+                    break
         return result

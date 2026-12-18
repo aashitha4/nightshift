@@ -105,9 +105,38 @@ def test_health_checker_flags_threshold_breaches_and_missing_services():
 
 def test_slo_queries_render_valid_promql():
     slo = SloConfig.load()
-    q = slo.error_ratio_query.format(window="5m")
+    q = slo.error_ratio_query.format(window="5m", span_kind="SPAN_KIND_SERVER")
     assert '{span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m]' in q
-    assert "{window}" not in slo.p95_query.format(window="5m")
+    assert "{" not in slo.p95_query.format(window="5m", span_kind="SPAN_KIND_CONSUMER").split("(", 1)[0]
+    assert 'span_kind="SPAN_KIND_CONSUMER"' in slo.p95_query.format(window="5m", span_kind="SPAN_KIND_CONSUMER")
+
+
+def test_consumer_services_are_measured_on_consumer_spans_and_may_be_optional():
+    slo = SloConfig.load()
+    assert slo.span_kind("fraud-detection") == "SPAN_KIND_CONSUMER" and slo.optional("fraud-detection")
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        q = request.url.params["query"]
+        seen.append(q)
+        consumer = "SPAN_KIND_CONSUMER" in q
+        if "histogram_quantile" in q:
+            return httpx.Response(200, json=prom_vector({"fraud-detection": 3200} if consumer else {}))
+        return httpx.Response(200, json=prom_vector({}))
+
+    checker = PrometheusHealthChecker("http://prom", slo, client=httpx.Client(
+        transport=httpx.MockTransport(handler)))
+    by = {s.service: s for s in checker.check().services}
+    assert len(seen) == 4                                           # server and consumer query pairs
+    assert by["fraud-detection"].problems == ["p95 3200 ms > 1500 ms"]
+
+    def empty(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=prom_vector({}))
+
+    checker = PrometheusHealthChecker("http://prom", slo, client=httpx.Client(transport=httpx.MockTransport(empty)))
+    by = {s.service: s for s in checker.check().services}
+    assert by["fraud-detection"].ok                                 # optional: missing data is fine
+    assert "no span metrics" in by["checkout"].problems[0]          # required: missing data is a problem
 
 
 # --------------------------------------------------------------------------- CLI, end to end offline
@@ -132,6 +161,6 @@ def test_cli_cycle_against_a_real_flag_file(tmp_path, capsys):
     code = main(["chaos", "cycle", "--hold", "0", *common])
     out = capsys.readouterr().out
     assert code == 0, out
-    assert "5/5 episodes completed" in out
+    assert "5 episodes for 5 faults, all reverted" in out and "impact not measured" in out
     assert json.loads(flag_file.read_text(encoding="utf-8")) == json.loads(FIXTURE.read_text(encoding="utf-8"))
     assert len(labels.read_text(encoding="utf-8").splitlines()) == 5
