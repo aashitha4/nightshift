@@ -35,6 +35,7 @@ class GroundTruthRecord(BaseModel):
     affected_services: list[str]
     status: EpisodeStatus = "aborted"
     started_at: datetime = Field(default_factory=utcnow)
+    baseline_started_at: datetime | None = None  # recorder: start of the clean baseline it recorded
     injected_at: datetime | None = None
     verified_at: datetime | None = None          # flagd confirmed it serves the fault variant
     reverted_at: datetime | None = None
@@ -45,6 +46,9 @@ class GroundTruthRecord(BaseModel):
     # True if the root-cause or an affected service breached its SLO. False means the fault ran but the
     # health check could not see it, so the episode is a weak bench sample until that is explained.
     impact_visible: bool | None = None
+    # Recorder only (health polled during the hold): when the first SLO breach appeared, and on which services.
+    first_impact_at: datetime | None = None
+    first_impact: dict[str, list[str]] | None = None
     config_hash_before: str | None = None
     config_hash_injected: str | None = None
     config_hash_after: str | None = None

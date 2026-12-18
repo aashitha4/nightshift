@@ -199,3 +199,27 @@ def test_fault_that_never_shows_is_given_up_after_the_retries(rig, catalog):
     assert [r.status for r in result.records] == ["no_effect"] * 3 + ["no_effect"] * 3
     assert result.usable == []
     assert active_faults(rig.store.config, catalog) == {}
+
+
+def test_before_inject_hook_runs_after_preflight_and_rechecks(rig, catalog):
+    calls = []
+
+    def baseline(rec):
+        calls.append(("baseline", rig.health.calls))
+        rec.baseline_started_at = rec.started_at
+
+    orch = rig.make()
+    fault, variant = parse_flag_spec("paymentFailure:50%", catalog)
+    with orch.episode(fault, variant, episode_id="w01-0001", before_inject=baseline) as rec:
+        orch.hold(fault, rec, 10)
+    assert rec.episode_id == "w01-0001" and rec.status == "completed"
+    assert calls == [("baseline", 1)]                 # after the first preflight check
+    assert rec.baseline_started_at is not None
+
+
+def test_hold_polling_times_the_first_impact(rig, catalog):
+    orch = rig.make(hold_poll_s=30)
+    rec = orch.run_episode(*parse_flag_spec("paymentFailure:50%", catalog), hold_s=100)
+    assert rec.first_impact_at is not None and "payment" in rec.first_impact
+    assert rec.impact_visible is True
+    assert sum(rig.clock.slept[-5:]) >= 100 or rig.clock.now >= 100

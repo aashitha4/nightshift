@@ -33,30 +33,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Free disk space (preinstalled SDKs the run doesn't use)
-        run: |
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
-                      /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell
-          docker system prune -af >/dev/null
-          df -h /
-
-      - name: Kernel settings (OpenSearch, many pods on one node)
-        run: |
-          sudo sysctl -w vm.max_map_count=262144
-          sudo sysctl -w fs.inotify.max_user_instances=1024
-          sudo sysctl -w fs.inotify.max_user_watches=1048576
-
-      - name: Install pinned kubectl, Helm, k3d
-        run: sudo bash infra/scripts/install-tools.sh
+      - name: Prepare runner (disk, kernel settings, pinned kubectl/Helm/k3d)
+        run: sudo bash infra/ci/setup-runner.sh
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: Machine
-        run: |
-          nproc; free -h; docker version --format 'docker {{.Server.Version}}'
 
       - name: Week-1 run (cluster, demo, baseline, 5-fault cycle)
         run: bash infra/scripts/run-week1.sh "$ENV_NAME"

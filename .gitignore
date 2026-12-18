@@ -13,3 +13,4 @@ bench/labels/*.jsonl
 !bench/labels/.gitkeep
 .env
 kubeconfig*
+bench/out/

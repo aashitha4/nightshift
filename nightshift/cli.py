@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -175,6 +176,71 @@ def cmd_labels(args: argparse.Namespace) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- bench
+
+
+def _plan(args: argparse.Namespace):
+    from .bench.plan import plan_wave
+    hold = (args.hold, args.hold) if args.hold else (300, 480)
+    flags = args.flags.split(",") if args.flags else None
+    return plan_wave(Catalog.load(), args.wave, args.size, seed=args.seed, hold_range_s=hold, flags=flags)
+
+
+def cmd_bench_plan(args: argparse.Namespace) -> int:
+    from .bench.plan import shard
+    items = _plan(args)
+    if args.shard is not None:
+        items = shard(items, args.shard, args.of)
+    for it in items:
+        print(f"{it.episode_id}  {it.flag}={it.variant}  hold {it.hold_s}s")
+    print(f"{len(items)} items")
+    return 0
+
+
+def cmd_bench_record(args: argparse.Namespace) -> int:
+    from .bench.exporters import JaegerExporter, K8sExporter, PrometheusExporter
+    from .bench.plan import shard
+    from .bench.recorder import Recorder, RecorderSettings
+    from .bench.sink import HubSink, LocalSink
+
+    orch = build(args)
+    orch.s.hold_poll_s, orch.s.no_effect_retries = args.poll, 0  # the recorder does its own retries
+    env = load_env(args.envs, args.env)
+    items = shard(_plan(args), args.shard, args.of)
+    out = Path(args.out)
+    token, repo = os.environ.get("HF_TOKEN"), args.hf_repo or os.environ.get("NIGHTSHIFT_HF_REPO")
+    if repo and token:
+        sink = HubSink(out, repo, token)
+        print(f"publishing to hf://datasets/{repo} (labels: {repo}-labels, both private)")
+    else:
+        sink = LocalSink(out)
+        print(f"writing to {out} only" + (" (HF_TOKEN not set)" if repo else ""))
+    k8s = K8sExporter(env["namespace"], env.get("kube_context")) if env["kind"] == "kubernetes" else None
+    settings = RecorderSettings(wave=args.wave, baseline_s=args.baseline_s, retries=args.retries,
+                                deadline_s=args.deadline_min * 60 if args.deadline_min else None,
+                                extra_meta={"shard": args.shard, "of": args.of})
+    rec = Recorder(orch, orch.catalog, out, settings, prom=PrometheusExporter(env["prom_url"]),
+                   jaeger=JaegerExporter(env["ui_url"].rstrip("/") + "/jaeger/ui"), k8s=k8s, sink=sink)
+    summary = rec.record(items)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"summary-wave{args.wave:02d}-shard{args.shard:02d}.json").write_text(
+        json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    print("\nshard summary")
+    for r in summary["recorded"]:
+        print(f"  {r['item']}  {r['final_status']:10}  attempts {len(r['attempts'])}")
+    if summary["stopped"]:
+        print(f"stopped: {summary['stopped']} ({len(summary['left'])} items left for the next run)")
+    ok = summary["stopped"] is None or summary["stopped"].startswith("deadline")
+    return 0 if ok else 1
+
+
+def cmd_bench_index(args: argparse.Namespace) -> int:
+    from .bench.index import write_index
+    idx = write_index(Path(args.out))
+    print(json.dumps(idx["coverage"], indent=2))
+    return 0
+
+
 # --------------------------------------------------------------------------- parser
 
 
@@ -223,6 +289,37 @@ def make_parser() -> argparse.ArgumentParser:
     sp.add_argument("--hold", type=float, default=180.0, help="seconds each fault stays on")
     sp.add_argument("--retries", type=int, default=1, help="extra attempts for an episode with no visible impact")
     sp.set_defaults(fn=cmd_cycle)
+
+    bench = sub.add_parser("bench", help="record NightShift-Bench episodes")
+    bsub = bench.add_subparsers(dest="cmd", required=True)
+
+    def plan_args(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--wave", type=int, required=True)
+        sp.add_argument("--size", type=int, default=160, help="episodes in the wave")
+        sp.add_argument("--seed", type=int, default=None, help="default: derived from the wave number")
+        sp.add_argument("--hold", type=int, default=None, help="fixed hold in seconds (default: random 300-480)")
+        sp.add_argument("--flags", default=None, help="comma list of flags to plan (default: all bench faults)")
+
+    sp = bsub.add_parser("plan", help="print a wave plan (or one shard of it)")
+    plan_args(sp)
+    sp.add_argument("--shard", type=int, default=None)
+    sp.add_argument("--of", type=int, default=1)
+    sp.set_defaults(fn=cmd_bench_plan)
+    sp = bsub.add_parser("record", help="record this shard's episodes as bundles")
+    common(sp)
+    plan_args(sp)
+    sp.add_argument("--shard", type=int, default=0)
+    sp.add_argument("--of", type=int, default=1)
+    sp.add_argument("--out", default="bench/out")
+    sp.add_argument("--baseline-s", type=float, default=600.0, help="clean baseline recorded before each fault")
+    sp.add_argument("--poll", type=float, default=30.0, help="health poll interval during the hold")
+    sp.add_argument("--retries", type=int, default=1, help="extra attempts for an episode with no visible impact")
+    sp.add_argument("--deadline-min", type=float, default=None, help="stop starting episodes after this long")
+    sp.add_argument("--hf-repo", default=None, help="HF dataset repo (or NIGHTSHIFT_HF_REPO); needs HF_TOKEN")
+    sp.set_defaults(fn=cmd_bench_record)
+    sp = bsub.add_parser("index", help="manifest with checksums, and a coverage report")
+    sp.add_argument("--out", default="bench/out")
+    sp.set_defaults(fn=cmd_bench_index)
     return p
 
 

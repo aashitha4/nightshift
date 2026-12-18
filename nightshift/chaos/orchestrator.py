@@ -46,6 +46,7 @@ class Settings:
     recovery_poll_s: float = 15.0
     allow_multi: bool = False
     no_effect_retries: int = 1         # extra attempts for an episode that ends no_effect
+    hold_poll_s: float = 0.0           # >0: check health during the hold to time the first impact
     is_kubernetes: bool = True
     demo_version: str = "3.2.0"
 
@@ -179,9 +180,13 @@ class Orchestrator:
     # ------------------------------------------------------------------ episodes
 
     @contextmanager
-    def episode(self, fault: Fault, variant: str) -> Iterator[GroundTruthRecord]:
+    def episode(self, fault: Fault, variant: str, episode_id: str | None = None,
+                before_inject: Callable[[GroundTruthRecord], None] | None = None,
+                ) -> Iterator[GroundTruthRecord]:
+        """One episode. before_inject runs after a clean preflight (e.g. to record a baseline); the shop
+        must still be clean afterwards or the episode is refused."""
         rec = GroundTruthRecord(
-            episode_id=f"ep-{utcnow():%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}",
+            episode_id=episode_id or f"ep-{utcnow():%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}",
             env=self.s.env, flag=fault.flag, variant=variant, mechanism=fault.mechanism,
             root_cause_service=fault.root_cause_service, affected_services=fault.affected_services,
             store=self.store.describe(), demo_version=self.s.demo_version,
@@ -189,6 +194,9 @@ class Orchestrator:
         raised = False
         try:
             self.preflight()
+            if before_inject is not None:
+                before_inject(rec)
+                self.preflight()
             self.log(f"▶ {rec.episode_id}: inject {fault.flag}={variant} ({fault.mechanism} in "
                      f"{fault.root_cause_service})")
             try:
@@ -260,11 +268,33 @@ class Orchestrator:
             seen = f" (only elsewhere: {', '.join(sorted(rec.impact))})" if rec.impact else ""
             self.log(f"  ! no visible impact on {', '.join(sorted(expected))}{seen}")
 
+    def hold(self, fault: Fault, rec: GroundTruthRecord, hold_s: float) -> None:
+        """Keep the fault on for hold_s, then measure its impact. With hold_poll_s set, health is also
+        polled during the hold and the first SLO breach is timed (the recorder uses it as the alert)."""
+        self.log(f"  ⏳ holding {hold_s:.0f}s")
+        if self.s.hold_poll_s <= 0 or self.health is None:
+            self.sleep(hold_s)
+        else:
+            end = self.monotonic() + hold_s
+            while (left := end - self.monotonic()) > 0:
+                self.sleep(min(self.s.hold_poll_s, left))
+                if rec.first_impact_at is not None or self.monotonic() >= end:
+                    continue
+                try:
+                    report = self.health.check()
+                except Exception as exc:
+                    self.log(f"  ! health poll failed: {exc}")
+                    continue
+                if not report.ok:
+                    rec.first_impact_at = utcnow()
+                    rec.first_impact = {s.service: list(s.problems) for s in report.services if s.problems}
+                    self.log(f"  ⚑ first impact after {hold_s - left + min(self.s.hold_poll_s, left):.0f}s: "
+                             f"{'; '.join(report.problems)[:120]}")
+        self.measure_impact(fault, rec)
+
     def run_episode(self, fault: Fault, variant: str, hold_s: float) -> GroundTruthRecord:
         with self.episode(fault, variant) as rec:
-            self.log(f"  ⏳ holding {hold_s:.0f}s")
-            self.sleep(hold_s)
-            self.measure_impact(fault, rec)
+            self.hold(fault, rec, hold_s)
         return rec
 
     def cycle(self, specs: list[tuple[Fault, str]], hold_s: float) -> CycleResult:

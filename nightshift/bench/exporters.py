@@ -1,0 +1,243 @@
+"""Pull telemetry for one episode window out of the running system.
+
+Prometheus -> metric rows, Jaeger -> span rows (all error spans + a deterministic 10 % of OK spans),
+kubectl -> pod log lines, Kubernetes events and image digests. Every exporter returns plain dicts so the
+bundle writer and the tests never depend on a live cluster.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import subprocess
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from importlib import resources
+from typing import Any
+
+import httpx
+import yaml
+
+from ..chaos.backends import BackendError
+
+Row = dict[str, Any]
+
+
+def _ts(dt: datetime) -> float:
+    return dt.timestamp()
+
+
+# --------------------------------------------------------------------------- Prometheus
+
+
+@dataclass
+class MetricSpec:
+    step_s: int
+    queries: dict[str, str]
+
+    @classmethod
+    def load(cls) -> MetricSpec:
+        raw = yaml.safe_load(resources.files("nightshift.bench").joinpath("metrics.yaml").read_text("utf-8"))
+        return cls(step_s=int(raw["step_s"]), queries=dict(raw["queries"]))
+
+
+class PrometheusExporter:
+    def __init__(self, base_url: str, spec: MetricSpec | None = None, client: httpx.Client | None = None):
+        self.base_url = base_url.rstrip("/")
+        self.spec = spec or MetricSpec.load()
+        self.client = client or httpx.Client(timeout=60.0)
+
+    def _get(self, path: str, params: dict[str, Any]) -> Any:
+        try:
+            resp = self.client.get(f"{self.base_url}{path}", params=params)
+            resp.raise_for_status()
+            body = resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise BackendError(f"Prometheus {path} failed: {exc}") from exc
+        if body.get("status") != "success":
+            raise BackendError(f"Prometheus error: {body.get('error')}")
+        return body["data"]
+
+    def export(self, start: datetime, end: datetime) -> tuple[list[Row], dict[str, int]]:
+        """Rows (ts, query, labels, value) for every query; and series count per query (0 = not on this build)."""
+        rows: list[Row] = []
+        counts: dict[str, int] = {}
+        for name, promql in self.spec.queries.items():
+            data = self._get("/api/v1/query_range", {"query": promql, "start": _ts(start), "end": _ts(end),
+                                                      "step": self.spec.step_s})
+            counts[name] = len(data["result"])
+            for series in data["result"]:
+                labels = json.dumps(series["metric"], sort_keys=True)
+                for t, v in series["values"]:
+                    value = float(v)
+                    if value == value:  # drop NaN
+                        rows.append({"ts": float(t), "query": name, "labels": labels, "value": value})
+        return rows, counts
+
+    def metric_names(self) -> list[str]:
+        return list(self._get("/api/v1/label/__name__/values", {}))
+
+
+# --------------------------------------------------------------------------- Jaeger
+
+
+def _keep_ok_span(span_id: str, rate: int = 10) -> bool:
+    """Deterministic 1-in-`rate` sample, so re-exporting the same window keeps the same spans."""
+    return int(hashlib.sha1(span_id.encode()).hexdigest()[:8], 16) % rate == 0
+
+
+def flatten_jaeger(traces: list[dict[str, Any]], ok_rate: int = 10) -> list[Row]:
+    rows: list[Row] = []
+    for trace in traces:
+        processes = {pid: p.get("serviceName", "?") for pid, p in trace.get("processes", {}).items()}
+        for sp in trace.get("spans", []):
+            tags = {t["key"]: t.get("value") for t in sp.get("tags", [])}
+            error = tags.get("error") in (True, "true") or tags.get("otel.status_code") == "ERROR"
+            if not error and not _keep_ok_span(sp["spanID"], ok_rate):
+                continue
+            parent = next((r["spanID"] for r in sp.get("references", []) if r.get("refType") == "CHILD_OF"), None)
+            rows.append({
+                "trace_id": sp["traceID"], "span_id": sp["spanID"], "parent_span_id": parent,
+                "service": processes.get(sp.get("processID"), "?"), "name": sp.get("operationName", ""),
+                "kind": str(tags.get("span.kind", "")), "start_us": int(sp["startTime"]),
+                "duration_us": int(sp["duration"]), "error": bool(error),
+                "status_message": str(tags.get("otel.status_description", "") or ""),
+                "attributes": json.dumps({k: v for k, v in tags.items() if k not in ("span.kind", "error")},
+                                         sort_keys=True, default=str),
+            })
+    return rows
+
+
+class JaegerExporter:
+    """Jaeger query HTTP API (served under the demo's /jaeger/ui base path)."""
+
+    def __init__(self, base_url: str, client: httpx.Client | None = None, ok_rate: int = 10,
+                 limit_error: int = 200, limit_all: int = 150):
+        self.base_url = base_url.rstrip("/")
+        self.client = client or httpx.Client(timeout=60.0)
+        self.ok_rate, self.limit_error, self.limit_all = ok_rate, limit_error, limit_all
+
+    def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:
+        try:
+            resp = self.client.get(f"{self.base_url}{path}", params=params)
+            resp.raise_for_status()
+            return resp.json().get("data") or []
+        except (httpx.HTTPError, ValueError) as exc:
+            raise BackendError(f"Jaeger {path} failed: {exc}") from exc
+
+    def services(self) -> list[str]:
+        return sorted(s for s in self._get("/api/services") if s != "jaeger")
+
+    def export(self, start: datetime, end: datetime) -> list[Row]:
+        window = {"start": int(_ts(start) * 1e6), "end": int(_ts(end) * 1e6)}
+        seen: dict[str, Row] = {}
+        for service in self.services():
+            batches = [
+                self._get("/api/traces", {**window, "service": service, "limit": self.limit_error,
+                                          "tags": json.dumps({"error": "true"})}),
+                self._get("/api/traces", {**window, "service": service, "limit": self.limit_all}),
+            ]
+            for batch in batches:
+                for row in flatten_jaeger(batch, self.ok_rate):
+                    seen.setdefault(row["span_id"], row)
+        return sorted(seen.values(), key=lambda r: r["start_us"])
+
+
+def topology(spans: list[Row]) -> dict[str, Any]:
+    """Service call graph from parent/child spans that cross a service boundary."""
+    by_id = {r["span_id"]: r for r in spans}
+    edges: dict[tuple[str, str], dict[str, int]] = {}
+    for r in spans:
+        parent = by_id.get(r["parent_span_id"] or "")
+        if parent and parent["service"] != r["service"]:
+            e = edges.setdefault((parent["service"], r["service"]), {"calls": 0, "errors": 0})
+            e["calls"] += 1
+            e["errors"] += int(r["error"])
+    services = sorted({r["service"] for r in spans})
+    return {"services": services,
+            "edges": [{"from": a, "to": b, **v} for (a, b), v in sorted(edges.items())],
+            "source": "sampled spans (all errors + 10 % of OK spans)"}
+
+
+# --------------------------------------------------------------------------- Kubernetes
+
+_SEVERITY = re.compile(r"\b(FATAL|CRITICAL|ERROR|ERR|WARN(?:ING)?|INFO|DEBUG|TRACE)\b", re.I)
+_TRACE_ID = re.compile(r"trace[_-]?id[\"'=: ]+([0-9a-f]{32})", re.I)
+_SEV_NORMAL = {"ERR": "ERROR", "WARNING": "WARN", "CRITICAL": "FATAL"}
+
+
+def parse_log_line(pod: str, container: str, line: str) -> Row | None:
+    stamp, _, msg = line.partition(" ")
+    try:
+        ts = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    sev = _SEVERITY.search(msg)
+    severity = sev.group(1).upper() if sev else ""
+    tid = _TRACE_ID.search(msg)
+    return {"ts": ts.timestamp(), "pod": pod, "container": container,
+            "service": pod.rsplit("-", 2)[0] if pod.count("-") >= 2 else pod,
+            "severity": _SEV_NORMAL.get(severity, severity), "trace_id": tid.group(1) if tid else None,
+            "message": msg[:4000]}
+
+
+@dataclass
+class K8sExporter:
+    namespace: str
+    context: str | None = None
+    max_lines_per_container: int = 5000
+    # flagd logs name the flag that changed: that is the answer key, so it is never exported.
+    skip_pods: tuple[str, ...] = ("flagd", "load-generator", "opensearch", "jaeger", "prometheus", "grafana",
+                                  "otel-collector")
+    run: Any = field(default=subprocess.run)
+
+    def _kubectl(self, *args: str) -> str:
+        cmd = ["kubectl", *(["--context", self.context] if self.context else []), "-n", self.namespace, *args]
+        proc = self.run(cmd, capture_output=True, text=True, timeout=120)
+        if proc.returncode != 0:
+            raise BackendError(f"{' '.join(cmd)} failed: {proc.stderr.strip()[:300]}")
+        return proc.stdout
+
+    def pods(self) -> list[dict[str, Any]]:
+        return json.loads(self._kubectl("get", "pods", "-o", "json"))["items"]
+
+    def image_digests(self) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for pod in self.pods():
+            for cs in pod.get("status", {}).get("containerStatuses", []):
+                out[cs["name"]] = cs.get("imageID") or cs.get("image", "")
+        return dict(sorted(out.items()))
+
+    def logs(self, start: datetime, end: datetime) -> list[Row]:
+        rows: list[Row] = []
+        since = start.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for pod in self.pods():
+            name = pod["metadata"]["name"]
+            if name.startswith(self.skip_pods):
+                continue
+            for c in pod["spec"]["containers"]:
+                try:
+                    text = self._kubectl("logs", name, "-c", c["name"], "--timestamps",
+                                         f"--since-time={since}", f"--tail={self.max_lines_per_container}")
+                except BackendError:
+                    continue
+                for line in text.splitlines():
+                    row = parse_log_line(name, c["name"], line)
+                    if row and row["ts"] <= end.timestamp():
+                        rows.append(row)
+        return sorted(rows, key=lambda r: r["ts"])
+
+    def events(self, start: datetime, end: datetime) -> list[Row]:
+        rows: list[Row] = []
+        for ev in json.loads(self._kubectl("get", "events", "-o", "json"))["items"]:
+            stamp = ev.get("lastTimestamp") or ev.get("eventTime") or ev.get("metadata", {}).get("creationTimestamp")
+            if not stamp:
+                continue
+            ts = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            if start <= ts <= end:
+                obj = ev.get("involvedObject", {})
+                rows.append({"ts": ts.timestamp(), "type": ev.get("type"), "reason": ev.get("reason"),
+                             "object": f"{obj.get('kind')}/{obj.get('name')}", "message": ev.get("message"),
+                             "count": ev.get("count", 1)})
+        return sorted(rows, key=lambda r: r["ts"])
