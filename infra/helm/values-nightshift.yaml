@@ -9,3 +9,12 @@ components:
       limits:
         cpu: 500m
         memory: 300Mi   # chart default, restated because Helm merges this map
+
+jaeger:
+  jaeger:
+    # Chart default is 600Mi with in-memory storage of up to 25000 traces (MEMORY_MAX_TRACES, unchanged).
+    # On the first live run (GitHub Actions, 18 Dec 2026) Jaeger was OOM-killed ~30 min in, losing every
+    # stored trace. The recorder needs traces for the whole episode window, so give it room.
+    resources:
+      limits:
+        memory: 1500Mi

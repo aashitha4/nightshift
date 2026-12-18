@@ -4,7 +4,8 @@
 can check, proposes a fix that a policy engine and a human must approve, and verifies that the system recovered.
 The model behind it is trained with reinforcement learning on incidents NightShift records itself.
 
-> Status: **week 1 of 12**: the target system and the chaos orchestrator are built and tested offline.
+> Status: **week 1 of 12**: the target system and chaos orchestrator are built, and the first live run passed
+> 5/5 on a GitHub Actions runner ([run](https://github.com/aashitha4/nightshift/actions/runs/50234341898)).
 > Full specification and build guide: [docs/NightShift_Project_Spec.pdf](docs/NightShift_Project_Spec.pdf) (v3).
 
 ## What it will be
@@ -28,7 +29,7 @@ interface** · **grade outcomes, not transcripts** · **escalation is a valid an
 
 | Week | Milestone |
 |---|---|
-| 1 | ✅ Fault catalog, chaos orchestrator, ground-truth log, CLI, tests, CI · ⏳ live 5-fault acceptance run |
+| 1 | ✅ Fault catalog, chaos orchestrator, ground-truth log, CLI, tests, CI, live 5-fault run (5/5) · ⏳ per-fault signal checks |
 | 2 | Recorder on GitHub Actions: episode bundles, resumable queue, Hugging Face push |
 | 3 | Replay backend, obs-mcp v0 (OAuth, tenants, signed evidence), deterministic analyzers |
 | 4 | **MVP**: agent v0 on base Qwen3-4B, tracing, rule and PageRank baselines, first results table on Pages |
@@ -104,10 +105,11 @@ See `infra/compose/nightshift.override.yaml`, then use `--env compose`.
 ## Week-1 acceptance checklist
 
 - [x] `pytest` green (30 tests, offline)
-- [ ] `nightshift chaos validate --env staging` matches the live flagd config
-- [ ] `nightshift chaos health --env staging` is CLEAN after about 10 minutes of load; thresholds in `slo.yaml` calibrated (about 2x the healthy values) and recorded in `docs/WEEK1.md`
-- [ ] `nightshift chaos cycle --env staging` → **5/5 episodes completed** and back to a clean baseline
-- [ ] Each fault seen in Grafana or Jaeger (screenshot per fault in `docs/WEEK1.md`)
+- [x] `nightshift chaos validate --env staging` matches the live flagd config
+- [x] `nightshift chaos health --env staging` is CLEAN after about 10 minutes of load; healthy values recorded in `docs/WEEK1.md`
+- [ ] Thresholds in `slo.yaml` tightened per service from the measured values
+- [x] `nightshift chaos cycle --env staging` → **5/5 episodes completed** and back to a clean baseline (live-week1 workflow, 18 Dec 2026)
+- [ ] Each fault seen in Grafana or Jaeger (screenshot per fault in `docs/WEEK1.md`); `adFailure` didn't show in the health check
 - [ ] Check whether `valkeyMemoryPressure` recovers without a restart; update `faults.yaml`
 
 ## Layout
