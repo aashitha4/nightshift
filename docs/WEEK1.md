@@ -54,6 +54,18 @@ Run 2 (same 5 faults, with the end-of-hold impact check): **5/5 completed**, imp
 | kafkaQueueProblems | 0 | **not visible** (no SLO covers fraud-detection) |
 | imageSlowLoad | 180 | frontend-proxy p95 4.5 s |
 
+Run 3 ([50247754294](https://github.com/aashitha4/nightshift/actions/runs/50247754294)), after adding the
+fraud-detection consumer signal and the `no_effect` status: **5/5 completed, impact visible for 5/5**, no retries
+needed, no pod restarts.
+
+| Flag | Recovery (s) | Impact at end of hold |
+|---|---|---|
+| adFailure | 285 | ad error ratio 0.069 |
+| paymentFailure | 240 | checkout 0.31, payment 0.29 error ratio |
+| productCatalogLockContention | 240 | product-catalog errors 3.9 %; frontend p95 2.5 s |
+| kafkaQueueProblems | 60 | fraud-detection consumer p95 4.8 s (healthy: 90–150 ms) |
+| imageSlowLoad | 180 | frontend-proxy p95 4.8 s |
+
 ## Findings to carry forward
 
 - valkeyMemoryPressure: recovers without restart? (yes/no → update faults.yaml). Not tested yet.
@@ -73,8 +85,12 @@ Run 2 (same 5 faults, with the end-of-hold impact check): **5/5 completed**, imp
   - The impact check now catches this case: such an episode is logged and labelled `impact_visible: false`.
     The week-2 recorder should treat it as `no_effect` (retry or drop it), and longer holds or more load on ad
     would make the signal steadier.
-- **kafkaQueueProblems is invisible to the SLOs** (run 2: "NOT VISIBLE"). fraud-detection is a Kafka consumer
-  with no server spans and isn't in `slo.yaml`. It needs a consumer-lag or consumer-span signal in week 2.
+- **kafkaQueueProblems was invisible to the SLOs** in run 2: fraud-detection is a Kafka consumer with no server
+  spans. Fixed: `slo.yaml` now measures it on its `process orders` consumer spans (run 3: p95 4.8 s while on).
+  Prometheus also has Kafka lag metrics (`kafka_consumer_records_lag`, `kafka_consumer_group_lag_ratio`, …),
+  a second signal for the week-2 recorder.
+- Faults with no visible impact now end `no_effect` and are retried once. Not exercised live yet: every fault
+  in run 3 showed on the first attempt.
 - Recovery times in run 2 were 180–300 s for every visible fault: that is the 5-minute health window draining.
 - **Jaeger was OOM-killed** once in run 1 (chart default 600Mi, 25000 in-memory traces), losing stored traces.
   Limit raised to 1500Mi in `infra/helm/values-nightshift.yaml`. Run 2: no restarts, 405Mi in use at the end.
