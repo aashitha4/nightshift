@@ -109,37 +109,135 @@ def flatten_jaeger(traces: list[dict[str, Any]], ok_rate: int = 10) -> list[Row]
     return rows
 
 
+_KINDS = {1: "internal", 2: "server", 3: "client", 4: "producer", 5: "consumer"}
+
+
+def _otlp_value(v: dict[str, Any]) -> Any:
+    for key in ("stringValue", "boolValue", "intValue", "doubleValue"):
+        if key in v:
+            return v[key]
+    if "arrayValue" in v:
+        return [_otlp_value(x) for x in v["arrayValue"].get("values", [])]
+    return json.dumps(v, sort_keys=True)
+
+
+def _otlp_id(raw: str | None) -> str | None:
+    """Jaeger's api_v3 JSON sends hex ids; plain grpc-gateway JSON sends base64. Normalise to hex."""
+    if not raw:
+        return None
+    if re.fullmatch(r"[0-9a-fA-F]{16}|[0-9a-fA-F]{32}", raw):
+        return raw.lower()
+    import base64
+    try:
+        return base64.b64decode(raw).hex()
+    except ValueError:
+        return raw
+
+
+def flatten_otlp(result: dict[str, Any], ok_rate: int = 10) -> list[Row]:
+    """api_v3 response ({"result": {"resourceSpans": [...]}}) to the same rows as flatten_jaeger."""
+    rows: list[Row] = []
+    for rs in (result.get("result") or result).get("resourceSpans", []):
+        res = {a["key"]: _otlp_value(a["value"]) for a in rs.get("resource", {}).get("attributes", [])}
+        service = str(res.get("service.name", "?"))
+        for ss in rs.get("scopeSpans", []):
+            for sp in ss.get("spans", []):
+                span_id = _otlp_id(sp.get("spanId")) or ""
+                status = sp.get("status", {}) or {}
+                code = status.get("code")
+                error = code in (2, "STATUS_CODE_ERROR", "2")
+                if not error and not _keep_ok_span(span_id, ok_rate):
+                    continue
+                kind = sp.get("kind")
+                kind = _KINDS.get(kind, str(kind or "").replace("SPAN_KIND_", "").lower()) if kind else ""
+                attrs = {a["key"]: _otlp_value(a["value"]) for a in sp.get("attributes", [])}
+                start = int(sp.get("startTimeUnixNano", 0))
+                rows.append({
+                    "trace_id": _otlp_id(sp.get("traceId")) or "", "span_id": span_id,
+                    "parent_span_id": _otlp_id(sp.get("parentSpanId")), "service": service,
+                    "name": sp.get("name", ""), "kind": kind, "start_us": start // 1000,
+                    "duration_us": (int(sp.get("endTimeUnixNano", start)) - start) // 1000, "error": error,
+                    "status_message": str(status.get("message", "") or ""),
+                    "attributes": json.dumps(attrs, sort_keys=True, default=str),
+                })
+    return rows
+
+
 class JaegerExporter:
-    """Jaeger query HTTP API (served under the demo's /jaeger/ui base path)."""
+    """Jaeger query service. Finds which HTTP API this build serves (api_v3 or the legacy JSON API, with or
+    without the UI base path) on first use, so a Jaeger upgrade doesn't silently lose every trace."""
+
+    CANDIDATES = [("/jaeger/ui/api/v3", "v3"), ("/api/v3", "v3"), ("/jaeger/ui/api", "legacy"), ("/api", "legacy")]
 
     def __init__(self, base_url: str, client: httpx.Client | None = None, ok_rate: int = 10,
-                 limit_error: int = 200, limit_all: int = 150):
+                 limit_error: int = 200, limit_all: int = 300):
         self.base_url = base_url.rstrip("/")
         self.client = client or httpx.Client(timeout=60.0)
         self.ok_rate, self.limit_error, self.limit_all = ok_rate, limit_error, limit_all
+        self.api: tuple[str, str] | None = None
 
-    def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:
+    def _get(self, url: str, params: dict[str, Any] | None = None, allow_404: bool = False) -> Any:
         try:
-            resp = self.client.get(f"{self.base_url}{path}", params=params)
+            resp = self.client.get(url, params=params)
+            if allow_404 and resp.status_code == 404:
+                return None
             resp.raise_for_status()
-            return resp.json().get("data") or []
+            return resp.json()
         except (httpx.HTTPError, ValueError) as exc:
-            raise BackendError(f"Jaeger {path} failed: {exc}") from exc
+            raise BackendError(f"Jaeger {url} failed: {exc}") from exc
+
+    def detect(self) -> tuple[str, str]:
+        if self.api is None:
+            tried = []
+            for prefix, flavor in self.CANDIDATES:
+                url = f"{self.base_url}{prefix}/services"
+                try:
+                    body = self._get(url)
+                except BackendError as exc:
+                    tried.append(f"{prefix}: {exc}"[:120])
+                    continue
+                if isinstance(body, dict) and ("services" in body or "data" in body):
+                    self.api = (prefix, flavor)
+                    break
+                tried.append(f"{prefix}: unexpected body")
+            else:
+                raise BackendError("no Jaeger query API found; tried " + "; ".join(tried))
+        return self.api
 
     def services(self) -> list[str]:
-        return sorted(s for s in self._get("/api/services") if s != "jaeger")
+        prefix, flavor = self.detect()
+        body = self._get(f"{self.base_url}{prefix}/services")
+        names = body.get("services") if flavor == "v3" else body.get("data")
+        return sorted(s for s in (names or []) if s != "jaeger")
+
+    def _v3(self, prefix: str, service: str, start: datetime, end: datetime, n: int) -> list[Row]:
+        params = {"query.service_name": service,
+                  "query.start_time_min": start.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+                  "query.start_time_max": end.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+                  "query.num_traces": n, "query.search_depth": n}
+        body = self._get(f"{self.base_url}{prefix}/traces", params, allow_404=True)
+        return flatten_otlp(body, self.ok_rate) if body else []
+
+    def _legacy(self, prefix: str, service: str, start: datetime, end: datetime, n: int,
+                tags: dict[str, str] | None = None) -> list[Row]:
+        params: dict[str, Any] = {"service": service, "start": int(_ts(start) * 1e6),
+                                  "end": int(_ts(end) * 1e6), "limit": n}
+        if tags:
+            params["tags"] = json.dumps(tags)
+        body = self._get(f"{self.base_url}{prefix}/traces", params, allow_404=True)
+        return flatten_jaeger((body or {}).get("data") or [], self.ok_rate)
 
     def export(self, start: datetime, end: datetime) -> list[Row]:
-        window = {"start": int(_ts(start) * 1e6), "end": int(_ts(end) * 1e6)}
+        prefix, flavor = self.detect()
         seen: dict[str, Row] = {}
         for service in self.services():
-            batches = [
-                self._get("/api/traces", {**window, "service": service, "limit": self.limit_error,
-                                          "tags": json.dumps({"error": "true"})}),
-                self._get("/api/traces", {**window, "service": service, "limit": self.limit_all}),
-            ]
+            if flavor == "v3":  # no portable error filter in v3: ask for more traces, keep errors locally
+                batches = [self._v3(prefix, service, start, end, self.limit_all + self.limit_error)]
+            else:
+                batches = [self._legacy(prefix, service, start, end, self.limit_error, {"error": "true"}),
+                           self._legacy(prefix, service, start, end, self.limit_all)]
             for batch in batches:
-                for row in flatten_jaeger(batch, self.ok_rate):
+                for row in batch:
                     seen.setdefault(row["span_id"], row)
         return sorted(seen.values(), key=lambda r: r["start_us"])
 
@@ -162,6 +260,7 @@ def topology(spans: list[Row]) -> dict[str, Any]:
 
 # --------------------------------------------------------------------------- Kubernetes
 
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _SEVERITY = re.compile(r"\b(FATAL|CRITICAL|ERROR|ERR|WARN(?:ING)?|INFO|DEBUG|TRACE)\b", re.I)
 _TRACE_ID = re.compile(r"trace[_-]?id[\"'=: ]+([0-9a-f]{32})", re.I)
 _SEV_NORMAL = {"ERR": "ERROR", "WARNING": "WARN", "CRITICAL": "FATAL"}
@@ -169,6 +268,7 @@ _SEV_NORMAL = {"ERR": "ERROR", "WARNING": "WARN", "CRITICAL": "FATAL"}
 
 def parse_log_line(pod: str, container: str, line: str) -> Row | None:
     stamp, _, msg = line.partition(" ")
+    msg = _ANSI.sub("", msg)  # some services log with terminal colours
     try:
         ts = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
     except ValueError:

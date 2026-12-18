@@ -1,18 +1,19 @@
 # Range queries saved in every episode's metrics.parquet (15 s step). Aggregated so the whole bundle
 # stays around a few hundred series. A query that returns nothing on this demo build is skipped, so
-# optional signals (k8s, Kafka) can be listed here before they are confirmed.
+# optional signals (k8s, Kafka) can be listed here before they are confirmed. Rates use a 5m window:
+# shorter windows returned nothing on live run 50259119222 (too few scrapes), the same window health uses.
 step_s: 15
 queries:
   span_calls_rate: >-
-    sum by (service_name, span_kind, status_code) (rate(traces_span_metrics_calls_total[1m]))
+    sum by (service_name, span_kind, status_code) (rate(traces_span_metrics_calls_total[5m]))
   span_p50_ms: >-
-    histogram_quantile(0.50, sum by (service_name, span_kind, le) (rate(traces_span_metrics_duration_milliseconds_bucket[1m])))
+    histogram_quantile(0.50, sum by (service_name, span_kind, le) (rate(traces_span_metrics_duration_milliseconds_bucket[5m])))
   span_p95_ms: >-
-    histogram_quantile(0.95, sum by (service_name, span_kind, le) (rate(traces_span_metrics_duration_milliseconds_bucket[1m])))
+    histogram_quantile(0.95, sum by (service_name, span_kind, le) (rate(traces_span_metrics_duration_milliseconds_bucket[5m])))
   span_p99_ms: >-
-    histogram_quantile(0.99, sum by (service_name, span_kind, le) (rate(traces_span_metrics_duration_milliseconds_bucket[1m])))
+    histogram_quantile(0.99, sum by (service_name, span_kind, le) (rate(traces_span_metrics_duration_milliseconds_bucket[5m])))
   route_calls_rate: >-
-    sum by (service_name, span_name, status_code) (rate(traces_span_metrics_calls_total{span_kind="SPAN_KIND_SERVER"}[1m]))
+    sum by (service_name, span_name, status_code) (rate(traces_span_metrics_calls_total{span_kind="SPAN_KIND_SERVER"}[5m]))
   kafka_consumer_lag: >-
     max by (__name__, service_name, topic) ({__name__=~"kafka_consumer_records_lag(_max)?|kafka_consumer_group_lag_ratio"})
   k8s_pod_cpu: >-
@@ -22,6 +23,6 @@ queries:
   k8s_restarts: >-
     max by (k8s_pod_name, k8s_container_name) ({__name__=~"k8s_container_restarts(_total)?|kube_pod_container_status_restarts_total"})
   jvm_gc_duration_rate: >-
-    sum by (service_name) (rate({__name__=~"jvm_gc_duration_seconds_(sum|count)"}[1m]))
+    sum by (service_name) (rate({__name__=~"jvm_gc_duration_seconds_(sum|count)"}[5m]))
   process_memory: >-
     max by (service_name) ({__name__=~"process_memory_usage(_bytes)?|process_runtime_.*_memory.*|jvm_memory_used(_bytes)?"})

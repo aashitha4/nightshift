@@ -7,9 +7,11 @@ import pytest
 
 from nightshift.bench.bundle import Redactor, write_bundle
 from nightshift.bench.exporters import (
+    JaegerExporter,
     MetricSpec,
     PrometheusExporter,
     flatten_jaeger,
+    flatten_otlp,
     parse_log_line,
     topology,
 )
@@ -17,6 +19,7 @@ from nightshift.bench.index import write_index
 from nightshift.bench.plan import plan_wave, shard
 from nightshift.bench.recorder import Recorder, RecorderSettings, build_alert
 from nightshift.bench.sink import HubSink, LocalSink
+from nightshift.chaos.backends import BackendError
 from nightshift.chaos.groundtruth import GroundTruthRecord
 
 T0 = datetime(2026, 12, 18, 6, 0, tzinfo=UTC)
@@ -81,6 +84,9 @@ def test_parse_log_line_extracts_severity_service_and_trace_id():
                          "trace_id=a454a0fb6d475783c59ee2187e9d3248 span_id=1")
     assert row["service"] == "ad" and row["severity"] == "WARN" and row["trace_id"].startswith("a454")
     assert parse_log_line("p-1-2", "c", "not-a-timestamp hello") is None
+    coloured = parse_log_line("shipping-6857474878-ms59t", "shipping",
+                              "2026-12-18T09:09:18Z \x1b[2m2026\x1b[0m \x1b[32m INFO\x1b[0m shipping quote")
+    assert coloured["severity"] == "INFO" and "\x1b" not in coloured["message"]
 
 
 def test_prometheus_exporter_skips_nan_and_counts_series():
@@ -114,6 +120,9 @@ def test_redactor_removes_flag_identities(catalog):
     assert len(out) == 1 and "feature_flag" not in out[0]["attributes"]
     assert "adfailure" not in json.dumps(out).lower()
     assert r.text("paymentFailure at 50%") == "<flag> at 50%"
+    logs = [{"service": "shipping", "message": 'feature_flag_key="intlShippingSlowdown" value=0'},
+            {"service": "ad", "message": "GetAds Failed"}]
+    assert [x["message"] for x in r.logs(logs)] == ["GetAds Failed"]
 
 
 def bundle_args(catalog, status="completed"):
@@ -286,3 +295,50 @@ def test_cli_bench_plan(capsys):
 def test_shard_bounds(catalog, bad):
     with pytest.raises(ValueError):
         shard(plan_wave(catalog, 1, 3), bad, 3)
+
+
+def otlp_body(service="ad", error=True, span_id="00f067aa0ba902b7"):
+    return {"result": {"resourceSpans": [{
+        "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": service}}]},
+        "scopeSpans": [{"spans": [{
+            "traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "spanId": span_id, "parentSpanId": "",
+            "name": "oteldemo.AdService/GetAds", "kind": 2,
+            "startTimeUnixNano": "1766040000000000000", "endTimeUnixNano": "1766040000050000000",
+            "attributes": [{"key": "rpc.system", "value": {"stringValue": "grpc"}}],
+            "status": {"code": 2 if error else 0, "message": "UNAVAILABLE"}}]}]}]}}
+
+
+def test_flatten_otlp_matches_the_legacy_row_shape():
+    rows = flatten_otlp(otlp_body())
+    assert rows == [{"trace_id": "4bf92f3577b34da6a3ce929d0e0e4736", "span_id": "00f067aa0ba902b7",
+                     "parent_span_id": None, "service": "ad", "name": "oteldemo.AdService/GetAds",
+                     "kind": "server", "start_us": 1766040000000000, "duration_us": 50000, "error": True,
+                     "status_message": "UNAVAILABLE", "attributes": '{"rpc.system": "grpc"}'}]
+    b64 = otlp_body(span_id="APBnqgupArc=")                              # base64 ids are normalised to hex
+    assert flatten_otlp(b64)[0]["span_id"] == "00f067aa0ba902b7"
+
+
+@pytest.mark.parametrize("live_prefix,flavor", [("/api/v3", "v3"), ("/jaeger/ui/api", "legacy")])
+def test_jaeger_exporter_finds_whichever_api_is_served(live_prefix, flavor):
+    def handler(request):
+        path = request.url.path
+        if not path.startswith(live_prefix + "/") or (flavor == "legacy" and "/v3/" in path):
+            return httpx.Response(404, text="404 page not found")
+        if path.endswith("/services"):
+            names = ["ad", "jaeger"]
+            return httpx.Response(200, json={"services": names} if flavor == "v3" else {"data": names})
+        if flavor == "v3":
+            return httpx.Response(200, json=otlp_body())
+        return httpx.Response(200, json={"data": [jaeger_trace("t1", [span("e1", "p2", error=True)])]})
+
+    exp = JaegerExporter("http://jaeger", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    rows = exp.export(T0, T0 + timedelta(minutes=5))
+    assert exp.api == (live_prefix, flavor)
+    assert exp.services() == ["ad"] and rows and all(r["error"] for r in rows)
+
+
+def test_jaeger_exporter_reports_what_it_tried_when_nothing_answers():
+    exp = JaegerExporter("http://jaeger", client=httpx.Client(transport=httpx.MockTransport(
+        lambda r: httpx.Response(404))))
+    with pytest.raises(BackendError, match="no Jaeger query API found"):
+        exp.services()

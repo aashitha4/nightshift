@@ -25,5 +25,6 @@ echo "==> forwarding ${ENV_NAME} (${CONTEXT})"
 forward flagd          "${P}8016" 8016   # OFREP: what flagd actually serves
 forward prometheus     "${P}9090" 9090
 forward frontend-proxy "${P}8080" 8080   # shop, /grafana, /jaeger/ui, /feature (flagd-ui)
+forward jaeger         "${P}6686" 16686  # Jaeger query API, direct (the recorder exports traces from it)
 echo "Ctrl-C to stop."
 wait

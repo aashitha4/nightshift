@@ -56,8 +56,14 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -q -e ".[bench]"
-      - name: Cluster and demo
-        run: bash infra/scripts/up.sh "$ENV_NAME"
+      - name: "Cluster and demo (retried once: image pulls on a fresh runner can time out)"
+        run: |
+          mkdir -p bench/out/labels
+          bash infra/scripts/up.sh "$ENV_NAME" 2>&1 | tee "bench/out/up-${{ matrix.shard }}.log" || {
+            echo "::warning::cluster setup failed once, retrying"
+            kubectl --context "k3d-nightshift-${ENV_NAME}" -n otel-demo get pods -o wide > "bench/out/pods-first-try-${{ matrix.shard }}.txt" 2>&1 || true
+            bash infra/scripts/up.sh "$ENV_NAME" 2>&1 | tee -a "bench/out/up-${{ matrix.shard }}.log"
+          }
       - name: Record shard ${{ matrix.shard }}
         run: |
           mkdir -p bench/out/labels
@@ -77,7 +83,9 @@ jobs:
       - name: Pods and events (for debugging)
         if: always()
         run: |
+          mkdir -p bench/out
           kubectl --context "k3d-nightshift-${ENV_NAME}" -n otel-demo get pods -o wide > "bench/out/pods-${{ matrix.shard }}.txt" 2>&1 || true
+          free -h > "bench/out/free-${{ matrix.shard }}.txt"; df -h / >> "bench/out/free-${{ matrix.shard }}.txt"
           kubectl --context "k3d-nightshift-${ENV_NAME}" -n otel-demo get events --sort-by=.lastTimestamp > "bench/out/events-${{ matrix.shard }}.txt" 2>&1 || true
       - name: Upload shard (labels included; no HF repo configured)
         if: always() && env.HF_TOKEN == ''
