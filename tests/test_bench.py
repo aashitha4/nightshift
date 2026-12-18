@@ -84,6 +84,9 @@ def test_parse_log_line_extracts_severity_service_and_trace_id():
                          "trace_id=a454a0fb6d475783c59ee2187e9d3248 span_id=1")
     assert row["service"] == "ad" and row["severity"] == "WARN" and row["trace_id"].startswith("a454")
     assert parse_log_line("p-1-2", "c", "not-a-timestamp hello") is None
+    dotnet = parse_log_line("cart-74cbccc8d8-r997b", "cart",
+                            "2026-12-18T09:09:18Z fail: cart.cartstore.ValkeyCartStore[1]")
+    assert dotnet["severity"] == "ERROR"
     coloured = parse_log_line("shipping-6857474878-ms59t", "shipping",
                               "2026-12-18T09:09:18Z \x1b[2m2026\x1b[0m \x1b[32m INFO\x1b[0m shipping quote")
     assert coloured["severity"] == "INFO" and "\x1b" not in coloured["message"]
@@ -100,10 +103,24 @@ def test_prometheus_exporter_skips_nan_and_counts_series():
 
     spec = MetricSpec.load()
     exp = PrometheusExporter("http://prom", spec, client=httpx.Client(transport=httpx.MockTransport(handler)))
-    rows, counts = exp.export(T0, T0 + timedelta(minutes=5))
+    rows, counts, errors = exp.export(T0, T0 + timedelta(minutes=5))
     assert rows == [{"ts": 1.0, "query": "span_calls_rate", "labels": '{"service_name": "ad"}', "value": 0.5}]
-    assert counts["span_calls_rate"] == 1 and counts["kafka_consumer_lag"] == 0
-    assert spec.step_s == 15 and len(spec.queries) >= 8
+    assert counts["span_calls_rate"] == 1 and counts["kafka_consumer_lag"] == 0 and errors == []
+
+
+def test_prometheus_exporter_skips_a_rejected_query_and_keeps_the_rest():
+    def handler(request):
+        if "jvm_gc" in request.url.params["query"]:
+            return httpx.Response(422, json={"status": "error", "errorType": "execution",
+                                             "error": "vector cannot contain metrics with the same labelset"})
+        res = [{"metric": {"service_name": "ad"}, "values": [[1.0, "1"]]}]
+        return httpx.Response(200, json={"status": "success", "data": {"resultType": "matrix", "result": res}})
+
+    exp = PrometheusExporter("http://prom", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    rows, counts, errors = exp.export(T0, T0 + timedelta(minutes=5))
+    assert counts["jvm_gc_duration_rate"] == -1 and len(errors) == 1 and "same labelset" in errors[0]
+    assert len(rows) == len(exp.spec.queries) - 1
+    assert exp.spec.step_s == 15 and len(exp.spec.queries) >= 8
 
 
 # --------------------------------------------------------------------------- leakage guard and bundle
@@ -184,7 +201,7 @@ class FakeProm:
     spec = MetricSpec(step_s=15, queries={"q": "up"})
 
     def export(self, start, end):
-        return [{"ts": start.timestamp(), "query": "q", "labels": "{}", "value": 1.0}], {"q": 1}
+        return [{"ts": start.timestamp(), "query": "q", "labels": "{}", "value": 1.0}], {"q": 1}, []
 
 
 class FakeK8s:

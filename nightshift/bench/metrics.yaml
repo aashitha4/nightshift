@@ -23,6 +23,6 @@ queries:
   k8s_restarts: >-
     max by (k8s_pod_name, k8s_container_name) ({__name__=~"k8s_container_restarts(_total)?|kube_pod_container_status_restarts_total"})
   jvm_gc_duration_rate: >-
-    sum by (service_name) (rate({__name__=~"jvm_gc_duration_seconds_(sum|count)"}[5m]))
+    sum by (service_name) (rate(jvm_gc_duration_seconds_sum[5m]))
   process_memory: >-
     max by (service_name) ({__name__=~"process_memory_usage(_bytes)?|process_runtime_.*_memory.*|jvm_memory_used(_bytes)?"})
