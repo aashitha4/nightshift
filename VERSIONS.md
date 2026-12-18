@@ -21,3 +21,4 @@ Every result NightShift publishes is tied to these. Change one, then note the da
 | Change | Why |
 |---|---|
 | `ad` container CPU limit 500m (`infra/helm/values-nightshift.yaml`) | `adHighCpu` only shows up as throttling with a CPU limit |
+| `jaeger` memory limit 1500Mi, was 600Mi (`infra/helm/values-nightshift.yaml`) | OOM-killed on the first live run; the recorder needs traces for the whole episode |
