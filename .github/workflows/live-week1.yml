@@ -78,6 +78,21 @@ jobs:
           done
           kubectl --context "$CTX" -n otel-demo logs deploy/flagd --all-containers --tail=300 >"$D/logs-flagd.txt" 2>&1 || true
           free -h >"$D/free.txt"; df -h / >"$D/df.txt"
+          # Span-metric totals for the whole run, through the API server proxy (port-forwards are gone by now).
+          prom() {  # name promql
+            q=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$2")
+            kubectl --context "$CTX" get --raw \
+              "/api/v1/namespaces/otel-demo/services/prometheus:9090/proxy/api/v1/query?query=$q" \
+              | python3 -m json.tool >"$D/prom-$1.json" 2>&1 || true
+          }
+          prom ad-calls 'sum by (span_name, span_kind, status_code) (increase(traces_span_metrics_calls_total{service_name="ad"}[3h]))'
+          prom frontend-ad-calls 'sum by (span_name, span_kind, status_code) (increase(traces_span_metrics_calls_total{service_name="frontend", span_name=~"(?i).*ad.*"}[3h]))'
+          prom server-calls 'sum by (service_name, status_code) (increase(traces_span_metrics_calls_total{span_kind="SPAN_KIND_SERVER"}[3h]))'
+          prom jaeger-restarts 'kube_pod_container_status_restarts_total{container=~".*jaeger.*"}'
+          # Did the ad service actually throw while adFailure was on?
+          kubectl --context "$CTX" -n otel-demo logs deploy/ad --tail=-1 >"$D/logs-ad-full.txt" 2>&1 || true
+          grep -c "GetAds Failed" "$D/logs-ad-full.txt" >"$D/ad-getads-failed-count.txt" || true
+          kubectl --context "$CTX" -n otel-demo get pods -o custom-columns=NAME:.metadata.name,RESTARTS:.status.containerStatuses[*].restartCount,LAST:.status.containerStatuses[*].lastState.terminated.reason >"$D/restarts.txt" 2>&1 || true
 
       - name: Job summary
         if: always()

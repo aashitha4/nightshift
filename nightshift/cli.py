@@ -152,11 +152,15 @@ def cmd_cycle(args: argparse.Namespace) -> int:
     print("\nsummary")
     for r in result.records:
         rec_s = f"{r.recovery_seconds:.0f}s" if r.recovery_seconds is not None else "—"
-        print(f"  {r.episode_id}  {r.flag}={r.variant:6}  {r.status:14} recovery {rec_s}")
+        seen = {True: "visible", False: "NOT VISIBLE", None: "—"}[r.impact_visible]
+        print(f"  {r.episode_id}  {r.flag}={r.variant:6}  {r.status:14} recovery {rec_s:6} impact {seen}")
     if result.stopped_early:
         print(f"\n✗ stopped early: {result.reason}")
     else:
         print(f"\n✓ {len(result.records)}/{len(specs)} episodes completed and returned to a clean baseline")
+    hidden = [r.flag for r in result.records if r.impact_visible is False]
+    if hidden:
+        print(f"! no SLO impact seen while on: {', '.join(hidden)} (weak bench samples until explained)")
     return 0 if result.ok else 1
 
 
