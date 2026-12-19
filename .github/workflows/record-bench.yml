@@ -65,11 +65,13 @@ jobs:
             bash infra/scripts/up.sh "$ENV_NAME" 2>&1 | tee -a "bench/out/up-${{ matrix.shard }}.log"
           }
       - name: Record shard ${{ matrix.shard }}
+        timeout-minutes: 320  # job limit is 345; leaves time for the debug and upload steps
         run: |
           mkdir -p bench/out/labels
-          bash infra/scripts/port-forward.sh "$ENV_NAME" > bench/out/port-forward-${{ matrix.shard }}.log 2>&1 &
+          # own process group, so the kubectl port-forwards it starts are stopped with it
+          setsid bash infra/scripts/port-forward.sh "$ENV_NAME" > bench/out/port-forward-${{ matrix.shard }}.log 2>&1 &
           PF=$!
-          trap 'kill $PF 2>/dev/null || true' EXIT
+          trap 'kill -- -$PF 2>/dev/null || true' EXIT
           for _ in $(seq 1 60); do curl -fs http://127.0.0.1:19090/-/ready >/dev/null 2>&1 && break; sleep 5; done
           nightshift chaos validate --env "$ENV_NAME"
           nightshift bench record --env "$ENV_NAME" \
@@ -80,15 +82,24 @@ jobs:
             --labels "bench/out/labels/ground_truth-shard-${{ matrix.shard }}.jsonl" \
             --out bench/out 2>&1 | tee "bench/out/record-shard-${{ matrix.shard }}.log"
           exit "${PIPESTATUS[0]}"
-      - name: Pods and events (for debugging)
+      - name: Pods, events and log tail (for debugging)
         if: always()
+        timeout-minutes: 5
         run: |
           mkdir -p bench/out
+          # the step summary survives even when GitHub loses a failed job's log
+          {
+            echo "## Shard ${{ matrix.shard }}"
+            echo '```'; tail -n 60 "bench/out/record-shard-${{ matrix.shard }}.log" 2>/dev/null | grep -v "warm-up" || echo "no record log"
+            tail -n 15 "bench/out/port-forward-${{ matrix.shard }}.log" 2>/dev/null; echo '```'
+            echo '```'; free -h; df -h /; du -sh bench/out 2>/dev/null; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
           kubectl --context "k3d-nightshift-${ENV_NAME}" -n otel-demo get pods -o wide > "bench/out/pods-${{ matrix.shard }}.txt" 2>&1 || true
           free -h > "bench/out/free-${{ matrix.shard }}.txt"; df -h / >> "bench/out/free-${{ matrix.shard }}.txt"
           kubectl --context "k3d-nightshift-${ENV_NAME}" -n otel-demo get events --sort-by=.lastTimestamp > "bench/out/events-${{ matrix.shard }}.txt" 2>&1 || true
       - name: Upload shard (labels included; no HF repo configured)
         if: always() && env.HF_TOKEN == ''
+        timeout-minutes: 15
         uses: actions/upload-artifact@v4
         with:
           name: bench-wave-${{ inputs.wave }}-shard-${{ matrix.shard }}
@@ -96,6 +107,7 @@ jobs:
           retention-days: 30
       - name: Upload shard (without labels; they are in the private HF labels repo)
         if: always() && env.HF_TOKEN != ''
+        timeout-minutes: 15
         uses: actions/upload-artifact@v4
         with:
           name: bench-wave-${{ inputs.wave }}-shard-${{ matrix.shard }}
