@@ -214,8 +214,8 @@ class Recorder:
             "alert_at": alert["fired_at"] if alert else None,
             "metric_step_s": self.prom.spec.step_s if self.prom else None, "metric_series": series,
             "image_digests": digests, "export_errors": errors,
-            "leakage_guards": ["flag names redacted from logs, spans and events",
-                               "flagd and flagd-ui telemetry dropped", "feature_flag.* span attributes dropped",
+            "leakage_guards": ["fault identifiers redacted from logs, spans and events",
+                               "telemetry of the fault-injection mechanism dropped (metrics, spans, logs, images)",
                                "labels stored separately (labels/), never inside the bundle"],
             **self.s.extra_meta,
         }

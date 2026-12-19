@@ -44,7 +44,9 @@ faults:
     root_cause_service: cart
     affected_services: [cart, checkout, frontend]
     mechanism: error_injection
-    bench_variants: ["10%", "50%", "100%"]
+    # Only EmptyCart fails (~9% of cart calls) and checkout tolerates it, so 10% stayed under every SLO
+    # on wave 91 (1 error in 4 min). 50% and 100% breach cart's error ratio.
+    bench_variants: ["50%", "100%"]
   cartMetricCardinalityOverflow:
     root_cause_service: cart
     affected_services: [cart]

@@ -140,6 +140,20 @@ def test_redactor_removes_flag_identities(catalog):
     logs = [{"service": "shipping", "message": 'feature_flag_key="intlShippingSlowdown" value=0'},
             {"service": "ad", "message": "GetAds Failed"}]
     assert [x["message"] for x in r.logs(logs)] == ["GetAds Failed"]
+    provider = [{"service": "recommendation", "message": "d.o.c.p.flagd.resolver.rpc.RpcResolver : Initializing"}]
+    assert r.logs(provider) == []
+    metrics = [{"ts": 1.0, "query": "span_calls_rate", "labels": '{"service_name": "flagd"}', "value": 1.0},
+               {"ts": 1.0, "query": "k8s_pod_cpu", "labels": '{"k8s_pod_name": "flagd-b7d7cbf77-mk8hl"}', "value": 1.0},
+               {"ts": 1.0, "query": "span_calls_rate", "labels": '{"service_name": "cart"}', "value": 2.0}]
+    assert [m["value"] for m in r.metrics(metrics)] == [2.0]
+    spans = [{"service": "recommendation", "name": "get_product_list", "status_message": "",
+              "attributes": '{"demo.feature_flag.recommendation_cache": false, "demo.product.count": "10"}'},
+             {"service": "cart", "name": "POST", "status_message": "",
+              "attributes": '{"server.address": "flagd", "server.port": 8013}'}]
+    kept = r.spans(spans)
+    assert len(kept) == 1 and kept[0]["attributes"] == '{"demo.product.count": "10"}'
+    meta = r.meta({"image_digests": {"cart": "ghcr.io/x@sha256:1", "flagd": "ghcr.io/open-feature/flagd@sha256:2"}})
+    assert meta["image_digests"] == {"cart": "ghcr.io/x@sha256:1"}
 
 
 def bundle_args(catalog, status="completed"):
@@ -359,3 +373,20 @@ def test_jaeger_exporter_reports_what_it_tried_when_nothing_answers():
         lambda r: httpx.Response(404))))
     with pytest.raises(BackendError, match="no Jaeger query API found"):
         exp.services()
+
+
+
+def test_bundle_never_mentions_the_injection_mechanism(catalog, tmp_path):
+    args = bundle_args(catalog)
+    digests = {"ad": "x@sha256:1", "flagd": "open-feature/flagd@sha256:2"}
+    args["meta"] = {"status": "completed", "image_digests": digests}
+    args["metrics"] += [{"ts": 1.0, "query": "span_calls_rate", "labels": '{"service_name": "flagd"}', "value": 1.0}]
+    args["spans"] += [{**args["spans"][0], "span_id": "f1", "service": "flagd", "name": "flagd.evaluation.v1/Resolve"}]
+    args["logs"] += [{**args["logs"][0], "message": "dev.openfeature.contrib.providers.flagd: stream reconnected"}]
+    args["events"] = []
+    write_bundle(tmp_path, "w01-0000", **args)
+    for f in (tmp_path / "episodes" / "w01-0000").iterdir():
+        text = json.dumps(pq.read_table(f).to_pylist(), default=str) if f.suffix == ".parquet" else f.read_text()
+        assert "adFailure" not in text, f.name
+        for word in ("flagd", "feature_flag", "openfeature"):
+            assert word not in text.lower(), (f.name, word)

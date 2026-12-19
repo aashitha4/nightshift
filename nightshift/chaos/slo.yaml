@@ -13,6 +13,11 @@ queries:
     / sum by (service_name) (rate(traces_span_metrics_calls_total{{span_kind="{span_kind}"}}[{window}]))
   p95_ms: >-
     histogram_quantile(0.95, sum by (service_name, le) (rate(traces_span_metrics_duration_milliseconds_bucket{{span_kind="{span_kind}"}}[{window}])))
+  # Container CPU in cores (kubeletstats), averaged over 2m. Only queried if a service sets max_cpu_cores.
+  # Saturation faults (adHighCpu) burn CPU without breaching error or latency SLOs at demo traffic.
+  cpu_cores: >-
+    label_replace(max by (k8s_container_name) (avg_over_time({{__name__=~"container_cpu_usage(_ratio)?"}}[2m])),
+    "service_name", "$1", "k8s_container_name", "(.*)")
 
 defaults:
   max_error_ratio: 0.02
@@ -21,6 +26,7 @@ defaults:
 # Services that must be healthy. Per-service keys (all optional):
 #   max_error_ratio / max_p95_ms  override the defaults
 #   span_kind                     which spans to measure (default SPAN_KIND_SERVER)
+#   max_cpu_cores                 container CPU limit for a saturation alert (no data is not a problem)
 #   optional: true                no data in the window is not a problem (breaches still are)
 services:
   frontend:
@@ -31,6 +37,7 @@ services:
   product-catalog:
   recommendation:
   ad:
+    max_cpu_cores: 0.25  # healthy 0.003-0.014 cores on wave 92; the container limit is 0.5 (values-nightshift)
   shipping:
   currency:
   # Kafka consumer of the orders topic. It has no server spans, so it is measured on its consumer

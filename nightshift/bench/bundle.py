@@ -32,6 +32,12 @@ SCHEMAS = {
 
 # Services whose telemetry describes the fault injection itself rather than its effect.
 HIDDEN_SERVICES = {"flagd", "flagd-ui"}
+# Any text containing one of these points at the injection mechanism (flag provider, flag evaluations).
+_HIDDEN_TEXT = re.compile(r"flagd|feature_flag|openfeature|ofrep", re.I)
+
+
+def mentions_injection(s: Any) -> bool:
+    return bool(s) and bool(_HIDDEN_TEXT.search(str(s)))
 
 
 class Redactor:
@@ -49,17 +55,33 @@ class Redactor:
     def spans(self, rows: list[Row]) -> list[Row]:
         out = []
         for r in rows:
-            if r["service"] in HIDDEN_SERVICES or r["name"].startswith("flagd."):
+            attrs = json.loads(r["attributes"])
+            # flag evaluations and calls to the flag provider: drop the span (its rate changes on injection)
+            if (r["service"] in HIDDEN_SERVICES or mentions_injection(r["name"])
+                    or any(mentions_injection(v) for v in attrs.values())):
                 continue
-            attrs = {k: v for k, v in json.loads(r["attributes"]).items() if not k.startswith("feature_flag")}
+            # attributes recording a flag's value (e.g. demo.feature_flag.recommendation_cache): drop the key
+            attrs = {k: v for k, v in attrs.items() if not mentions_injection(k)}
             out.append({**r, "name": self.text(r["name"]), "status_message": self.text(r["status_message"]),
                         "attributes": self.text(json.dumps(attrs, sort_keys=True, default=str))})
         return out
 
     def logs(self, rows: list[Row]) -> list[Row]:
-        # lines about flag evaluations are dropped whole: even redacted, they point at the injection
+        # lines about flag evaluations or the flag provider are dropped whole: even redacted, they point at
+        # the injection (e.g. a provider reconnecting right after a flag change)
         return [{**r, "message": self.text(r["message"])} for r in rows
-                if r["service"] not in HIDDEN_SERVICES and "feature_flag" not in (r["message"] or "").lower()]
+                if r["service"] not in HIDDEN_SERVICES and not mentions_injection(r["message"])]
+
+    def metrics(self, rows: list[Row]) -> list[Row]:
+        # series about the flag provider (its spans, its pod's CPU and memory) are dropped
+        return [r for r in rows if not mentions_injection(r["labels"])]
+
+    def meta(self, meta: dict[str, Any]) -> dict[str, Any]:
+        out = dict(meta)
+        for key in ("image_digests", "pods"):
+            if isinstance(out.get(key), dict):
+                out[key] = {k: v for k, v in out[key].items() if not (mentions_injection(k) or mentions_injection(v))}
+        return out
 
 
 def _write_parquet(path: Path, kind: str, rows: list[Row]) -> None:
@@ -82,7 +104,8 @@ def write_bundle(root: Path, episode_id: str, *, meta: dict[str, Any], alert: di
     """Write the bundle and its sealed label. Returns a manifest entry (files, sizes, checksums)."""
     ep = root / "episodes" / episode_id
     ep.mkdir(parents=True, exist_ok=True)
-    spans, logs = redactor.spans(spans), redactor.logs(logs)
+    spans, logs, metrics = redactor.spans(spans), redactor.logs(logs), redactor.metrics(metrics)
+    meta = redactor.meta(meta)
     if topology is None:  # built from the redacted spans, so hidden services never appear as graph nodes
         from .exporters import topology as build_topology
         topology = build_topology(spans)
