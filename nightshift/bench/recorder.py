@@ -7,6 +7,7 @@ Traces are exported per phase (baseline, hold, recovery) because Jaeger keeps on
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import time
@@ -197,11 +198,13 @@ class Recorder:
         logs = self._safe(errors, "logs", lambda: self.k8s.logs(start, end), []) if self.k8s else []
         events = self._safe(errors, "events", lambda: self.k8s.events(start, end), []) if self.k8s else []
         digests = self._safe(errors, "image digests", self.k8s.image_digests, {}) if self.k8s else {}
-        # Opaque change events: a change happened, not which one (spec 6.3).
-        for ts, what in ((rec.injected_at, "applied"), (rec.reverted_at, "applied")):
+        # Opaque change events: a change happened, not what it was (spec 6.3, 7.2). The ID is a hash of the
+        # episode, so it can't be mapped back to a fault.
+        change_id = "cfg-" + hashlib.sha1(f"nightshift:{episode_id}".encode()).hexdigest()[:8]
+        for ts, what in ((rec.injected_at, "applied"), (rec.reverted_at, "rolled back")):
             if ts is not None:
                 events.append({"ts": ts.timestamp(), "type": "Normal", "reason": "ConfigChange",
-                               "object": "feature-flags", "message": f"feature flag configuration change {what}",
+                               "object": f"config/{change_id}", "message": f"configuration change {change_id} {what}",
                                "count": 1})
         events.sort(key=lambda e: e["ts"])
 

@@ -267,11 +267,37 @@ def topology(spans: list[Row]) -> dict[str, Any]:
 # --------------------------------------------------------------------------- Kubernetes
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-_SEVERITY = re.compile(r"\b(FATAL|CRITICAL|ERROR|ERR|WARN(?:ING)?|INFO|DEBUG|TRACE)\b", re.I)
+# Severity, most specific format first. A bare word only counts in capitals near the start of the line, so
+# text like "'service.criticality': 'critical'" in a multi-line object dump is not read as a severity.
+_SEVERITY = re.compile(r"\b(FATAL|CRITICAL|ERROR|ERR|WARN(?:ING)?|INFO|DEBUG|TRACE)\b")
+_PINO = re.compile(r'"level"\s*:\s*(\d{2})\b')                       # Node (pino) JSON: 30 info, 50 error
+_PINO_SEV = {10: "TRACE", 20: "DEBUG", 30: "INFO", 40: "WARN", 50: "ERROR", 60: "FATAL"}
+_KEYED = re.compile(r"(?:\"level\"|\"severity\"|\blevel=|severityText:)\s*:?\s*[\"']?([A-Za-z]+)")
+_BRACKET = re.compile(r"\[(trace|debug|info|warn|warning|error|critical)\]")  # envoy: [info][main]
+_HTTP_STATUS = re.compile(r'HTTP/[\d.]+"\s(\d{3})\b')                  # access logs: 5xx error, 4xx warn
+_KNOWN = {"FATAL", "CRITICAL", "ERROR", "ERR", "WARN", "WARNING", "INFO", "DEBUG", "TRACE"}
 _DOTNET = re.compile(r"^\s*(fail|warn|info|crit|dbug|trce):")  # Microsoft.Extensions.Logging console format
 _DOTNET_SEV = {"fail": "ERROR", "warn": "WARN", "info": "INFO", "crit": "FATAL", "dbug": "DEBUG", "trce": "TRACE"}
 _TRACE_ID = re.compile(r"trace[_-]?id[\"'=: ]+([0-9a-f]{32})", re.I)
 _SEV_NORMAL = {"ERR": "ERROR", "WARNING": "WARN", "CRITICAL": "FATAL"}
+
+
+def _severity(msg: str) -> str:
+    if m := _DOTNET.match(msg):
+        return _DOTNET_SEV[m.group(1)]
+    if m := _PINO.search(msg):
+        return _PINO_SEV.get(int(m.group(1)), "")
+    if m := _KEYED.search(msg):
+        word = m.group(1).upper()
+        return word if word in _KNOWN else ""
+    if m := _BRACKET.search(msg[:80]):
+        return m.group(1).upper()
+    if m := _HTTP_STATUS.search(msg):
+        code = int(m.group(1))
+        return "ERROR" if code >= 500 else "WARN" if code >= 400 else "INFO"
+    if m := _SEVERITY.search(msg[:80]):
+        return m.group(1)
+    return ""
 
 
 def parse_log_line(pod: str, container: str, line: str) -> Row | None:
@@ -281,9 +307,7 @@ def parse_log_line(pod: str, container: str, line: str) -> Row | None:
         ts = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
     except ValueError:
         return None
-    dotnet = _DOTNET.match(msg)
-    sev = None if dotnet else _SEVERITY.search(msg)
-    severity = _DOTNET_SEV[dotnet.group(1)] if dotnet else (sev.group(1).upper() if sev else "")
+    severity = _severity(msg)
     tid = _TRACE_ID.search(msg)
     return {"ts": ts.timestamp(), "pod": pod, "container": container,
             "service": pod.rsplit("-", 2)[0] if pod.count("-") >= 2 else pod,
