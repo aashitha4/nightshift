@@ -23,6 +23,7 @@ class ServiceHealth:
     error_ratio: float | None
     p95_ms: float | None
     problems: list[str] = field(default_factory=list)
+    cpu_cores: float | None = None
 
     @property
     def ok(self) -> bool:
@@ -42,8 +43,8 @@ class HealthReport:
         return [f"{s.service}: {p}" for s in self.services for p in s.problems]
 
     def as_dict(self) -> dict[str, Any]:
-        return {s.service: {"error_ratio": s.error_ratio, "p95_ms": s.p95_ms, "ok": s.ok,
-                            "problems": s.problems} for s in self.services}
+        return {s.service: {"error_ratio": s.error_ratio, "p95_ms": s.p95_ms, "cpu_cores": s.cpu_cores,
+                            "ok": s.ok, "problems": s.problems} for s in self.services}
 
 
 class HealthChecker(Protocol):
@@ -57,6 +58,7 @@ class SloConfig:
     p95_query: str
     defaults: dict[str, float]
     services: dict[str, dict[str, float]]
+    cpu_query: str | None = None
 
     @classmethod
     def load(cls, path: Path | None = None) -> SloConfig:
@@ -67,13 +69,18 @@ class SloConfig:
         raw = yaml.safe_load(text)
         return cls(window=raw["window"], error_ratio_query=raw["queries"]["error_ratio"],
                    p95_query=raw["queries"]["p95_ms"], defaults=raw["defaults"],
-                   services={k: (v or {}) for k, v in raw["services"].items()})
+                   services={k: (v or {}) for k, v in raw["services"].items()},
+                   cpu_query=raw["queries"].get("cpu_cores"))
 
     def threshold(self, service: str, key: str) -> float:
         return float(self.services.get(service, {}).get(key, self.defaults[key]))
 
     def span_kind(self, service: str) -> str:
         return str(self.services.get(service, {}).get("span_kind", "SPAN_KIND_SERVER"))
+
+    def max_cpu(self, service: str) -> float | None:
+        v = self.services.get(service, {}).get("max_cpu_cores")
+        return None if v is None else float(v)
 
     def optional(self, service: str) -> bool:
         return bool(self.services.get(service, {}).get("optional", False))
@@ -113,6 +120,12 @@ class PrometheusHealthChecker:
         for kind in dict.fromkeys(self.slo.span_kind(s) for s in self.slo.services):  # one query pair per kind
             errors[kind] = self._query(self.slo.error_ratio_query.format(window=w, span_kind=kind))
             p95[kind] = self._query(self.slo.p95_query.format(window=w, span_kind=kind))
+        cpu: dict[str, float] = {}
+        if self.slo.cpu_query and any(self.slo.max_cpu(s) is not None for s in self.slo.services):
+            try:  # a supplementary signal: if this build has no container CPU metric, skip it
+                cpu = self._query(self.slo.cpu_query.format(window=w))
+            except BackendError:
+                cpu = {}
         report = []
         for service in self.slo.services:
             kind = self.slo.span_kind(service)
@@ -125,5 +138,10 @@ class PrometheusHealthChecker:
                 sh.problems.append(f"error ratio {sh.error_ratio:.3f} > {max_err}")
             if sh.p95_ms is not None and sh.p95_ms > max_p95:
                 sh.problems.append(f"p95 {sh.p95_ms:.0f} ms > {max_p95:.0f} ms")
+            max_cpu = self.slo.max_cpu(service)
+            if max_cpu is not None:
+                sh.cpu_cores = cpu.get(service)
+                if sh.cpu_cores is not None and sh.cpu_cores > max_cpu:
+                    sh.problems.append(f"cpu {sh.cpu_cores:.2f} cores > {max_cpu:g}")
             report.append(sh)
         return HealthReport(report)

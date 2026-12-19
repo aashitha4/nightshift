@@ -128,7 +128,7 @@ def test_consumer_services_are_measured_on_consumer_spans_and_may_be_optional():
     checker = PrometheusHealthChecker("http://prom", slo, client=httpx.Client(
         transport=httpx.MockTransport(handler)))
     by = {s.service: s for s in checker.check().services}
-    assert len(seen) == 4                                           # server and consumer query pairs
+    assert len(seen) == 5                                           # server and consumer pairs, plus CPU
     assert by["fraud-detection"].problems == ["p95 3200 ms > 500 ms"]
 
     def empty(request: httpx.Request) -> httpx.Response:
@@ -138,6 +138,34 @@ def test_consumer_services_are_measured_on_consumer_spans_and_may_be_optional():
     by = {s.service: s for s in checker.check().services}
     assert by["fraud-detection"].ok                                 # optional: missing data is fine
     assert "no span metrics" in by["checkout"].problems[0]          # required: missing data is a problem
+
+
+def test_cpu_saturation_is_a_problem_but_missing_cpu_data_is_not():
+    slo = SloConfig.load()
+    assert slo.max_cpu("ad") == 0.25 and slo.max_cpu("cart") is None
+    q = slo.cpu_query.format(window="5m")
+    assert '{__name__=~"container_cpu_usage(_ratio)?"}[2m]' in q and '"service_name"' in q
+
+    def handler(cpu):
+        def h(request: httpx.Request) -> httpx.Response:
+            query = request.url.params["query"]
+            if "container_cpu" in query:
+                if cpu is None:
+                    return httpx.Response(422, json={"status": "error", "error": "no such metric"})
+                return httpx.Response(200, json=prom_vector(cpu))
+            return httpx.Response(200, json=prom_vector({s: 0.0 for s in slo.services}))
+        return h
+
+    def check(cpu):
+        client = httpx.Client(transport=httpx.MockTransport(handler(cpu)))
+        c = PrometheusHealthChecker("http://prom", slo, client=client)
+        return {s.service: s for s in c.check().services}
+
+    by = check({"ad": 0.49, "cart": 0.9})
+    assert by["ad"].problems == ["cpu 0.49 cores > 0.25"] and by["ad"].cpu_cores == 0.49
+    assert by["cart"].ok                                             # no CPU limit configured for cart
+    assert check({"ad": 0.01})["ad"].ok
+    assert check(None)["ad"].ok                                      # metric missing on this build: skipped
 
 
 # --------------------------------------------------------------------------- CLI, end to end offline
