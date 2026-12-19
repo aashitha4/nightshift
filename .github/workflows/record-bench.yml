@@ -1,6 +1,7 @@
 # Record a NightShift-Bench wave: N parallel jobs, each brings up its own k3d cluster and records its
 # shard of the wave plan (nightshift bench plan). Finished episodes are marked done, so re-running the
-# same wave only records what is missing. With an HF_TOKEN secret and a NIGHTSHIFT_HF_REPO variable,
+# same wave (same size and shards) only records what is missing: each job first restores its shard's
+# finished episodes from earlier runs' artifacts (or reads the markers on Hugging Face). With an HF_TOKEN secret and a NIGHTSHIFT_HF_REPO variable,
 # every finished episode is pushed to a private Hugging Face dataset as soon as it is written, and its
 # label to a separate private labels repo; otherwise everything is uploaded as workflow artifacts.
 #   gh workflow run record-bench.yml -f wave=1 -f size=160 -f shards=20
@@ -23,6 +24,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read   # to restore finished episodes from earlier runs of the same wave
 
 jobs:
   matrix:
@@ -56,6 +58,22 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -q -e ".[bench]"
+      - name: Restore finished episodes from earlier runs of this wave (resume)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p bench/out
+          name="bench-wave-${{ inputs.wave }}-shard-${{ matrix.shard }}"
+          for id in $(gh run list -R "$GITHUB_REPOSITORY" -w record-bench.yml -L 40 --json databaseId -q '.[].databaseId'); do
+            [ "$id" = "$GITHUB_RUN_ID" ] && continue
+            tmp=$(mktemp -d)
+            if gh run download "$id" -R "$GITHUB_REPOSITORY" -n "$name" -D "$tmp" >/dev/null 2>&1; then
+              for d in episodes labels progress; do [ -d "$tmp/$d" ] && cp -rn "$tmp/$d" bench/out/; done
+              echo "run $id: $(find "$tmp/progress" -name '*.json' 2>/dev/null | wc -l) finished items restored"
+            fi
+            rm -rf "$tmp"
+          done
+          echo "finished items now: $(find bench/out/progress -name '*.json' 2>/dev/null | wc -l)"
       - name: "Cluster and demo (retried once: image pulls on a fresh runner can time out)"
         run: |
           mkdir -p bench/out/labels

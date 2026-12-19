@@ -5,7 +5,8 @@ can check, proposes a fix that a policy engine and a human must approve, and ver
 The model behind it is trained with reinforcement learning on incidents NightShift records itself.
 
 > Status: **week 2 of 12**: week 1 (target system, chaos orchestrator) passed live on GitHub Actions; the
-> NightShift-Bench recorder is built and tested offline, first live recording under way.
+> NightShift-Bench recorder records complete bundles live (metrics, traces, logs, no export errors, no leaks).
+> Test waves and findings: [docs/WEEK2.md](docs/WEEK2.md).
 > Full specification and build guide: [docs/NightShift_Project_Spec.pdf](docs/NightShift_Project_Spec.pdf) (v3).
 
 ## What it will be
@@ -85,7 +86,7 @@ labels/w01-0007.json          # flag, variant, root-cause service, mechanism, ti
 | Wave plan | Deterministic episode list per wave (fault, variant, hold), sharded across CI jobs | `nightshift/bench/plan.py` |
 | Recorder | Clean baseline → inject → hold (health polled; first breach becomes the alert) → revert → recover → export | `nightshift/bench/recorder.py` |
 | Exporters | Prometheus range queries (15 s step), Jaeger spans (all errors + 10 % of OK, per phase), pod logs, k8s events, image digests | `nightshift/bench/exporters.py`, `metrics.yaml` |
-| Leakage guards | Flag names redacted everywhere, flagd telemetry and `feature_flag.*` attributes dropped, labels stored apart | `nightshift/bench/bundle.py` |
+| Leakage guards | Flag names redacted everywhere; every metric, span, log line and image entry that mentions the flag provider dropped; labels stored apart | `nightshift/bench/bundle.py` |
 | Resumable queue | Finished items are marked done; re-running a wave records only what's missing; deadline-aware | `nightshift/bench/sink.py` |
 | Publishing | Each episode is pushed to a private Hugging Face dataset as soon as it's written (labels to a separate private repo) | `HubSink` |
 | CI | `record-bench` workflow: up to 20 parallel jobs, then a manifest + coverage index | `.github/workflows/record-bench.yml` |
@@ -135,7 +136,7 @@ See `infra/compose/nightshift.override.yaml`, then use `--env compose`.
 
 ## Week-1 acceptance checklist
 
-- [x] `pytest` green (53 tests, offline)
+- [x] `pytest` green (80 tests, offline)
 - [x] `nightshift chaos validate --env staging` matches the live flagd config
 - [x] `nightshift chaos health --env staging` is CLEAN after about 10 minutes of load; healthy values recorded in `docs/WEEK1.md`
 - [ ] Thresholds in `slo.yaml` tightened per service from the measured values

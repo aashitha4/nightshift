@@ -84,6 +84,20 @@ def test_parse_log_line_extracts_severity_service_and_trace_id():
                          "trace_id=a454a0fb6d475783c59ee2187e9d3248 span_id=1")
     assert row["service"] == "ad" and row["severity"] == "WARN" and row["trace_id"].startswith("a454")
     assert parse_log_line("p-1-2", "c", "not-a-timestamp hello") is None
+    cases = {
+        "      'service.criticality': 'critical',": "",                     # payment's object dump, not a severity
+        "  severityText: 'error',": "ERROR",
+        '{"level":50,"time":1797657633975,"msg":"checkout failed"}': "ERROR",   # pino
+        '{"level":30,"time":1797657633975}': "INFO",
+        "[2026-12-19 05:20:43.260][8][warning][main] drain": "WARN",           # envoy
+        '10.42.0.22 - - [19/Dec/2026] "GET /x.jpg HTTP/1.1" 503 12 "-"': "ERROR",  # access log
+        '[2026-12-19 05:21:46+00:00] "POST /getquote HTTP/1.1" 200 4': "INFO",
+        "2026-12-19T05:28:49.370Z  INFO 1 --- [recommendation] RecommendationService": "INFO",
+        "time=... level=error msg=boom": "ERROR",
+        "Order confirmation email sent, error handling enabled": "",          # lower-case word in prose
+    }
+    for text, want in cases.items():
+        assert parse_log_line("p-1-2", "c", "2026-12-18T09:09:18Z " + text)["severity"] == want, text
     dotnet = parse_log_line("cart-74cbccc8d8-r997b", "cart",
                             "2026-12-18T09:09:18Z fail: cart.cartstore.ValkeyCartStore[1]")
     assert dotnet["severity"] == "ERROR"
@@ -165,7 +179,7 @@ def bundle_args(catalog, status="completed"):
                 spans=flatten_jaeger([jaeger_trace("t1", [span("e1", "p2", error=True)])]),
                 logs=[{"ts": 1.0, "pod": "ad-1-2", "container": "ad", "service": "ad", "severity": "WARN",
                        "trace_id": None, "message": "adFailure on"}],
-                events=[{"ts": 1.0, "type": "Normal", "reason": "ConfigChange", "object": "feature-flags",
+                events=[{"ts": 1.0, "type": "Normal", "reason": "ConfigChange", "object": "config/cfg-1",
                          "message": "change", "count": 1}],
                 topology={"edges": []}, label=rec.model_dump(mode="json"), redactor=Redactor(f.flag for f in catalog))
 
@@ -260,6 +274,9 @@ def test_recorder_writes_bundles_marks_progress_and_resumes(rig, catalog, tmp_pa
         assert label["flag"] == it.flag and label["baseline_started_at"] and label["first_impact_at"]
         events = [json.loads(line) for line in (ep / "events.jsonl").read_text().splitlines()]
         assert [e["reason"] for e in events] == ["ConfigChange", "ConfigChange"]
+        assert events[0]["object"].startswith("config/cfg-") and events[0]["object"] == events[1]["object"]
+        assert events[0]["message"].endswith(" applied") and events[1]["message"].endswith(" rolled back")
+        assert "flag" not in json.dumps(events).lower()
     assert len(jaeger.windows) == 6                                     # baseline, hold, recovery per episode
     assert LocalSink(tmp_path).done(1) == {i.episode_id for i in items}
 
