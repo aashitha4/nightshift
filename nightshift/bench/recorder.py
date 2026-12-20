@@ -49,7 +49,7 @@ class RecorderSettings:
     # Hard wall-clock limit per attempt: baseline + hold + this. Recovery waits and exports are bounded one by
     # one, but a slow backend can stack them up; past the limit the episode is reverted and the shard stops, so
     # the episodes already finished still get uploaded and the next run of the wave picks up the rest.
-    episode_margin_s: float = 2400.0
+    episode_margin_s: float = 3000.0          # settle 900 + recovery 120-720 + exports ~900, with room
     extra_meta: dict[str, Any] = field(default_factory=dict)
 
 
@@ -173,7 +173,7 @@ class Recorder:
                 self.log(f"  ! traces unavailable, bundles will have no spans: {exc}")
         for n, item in enumerate(todo):
             left = self._time_left()
-            need = self.s.baseline_s + item.hold_s + 900  # + recovery and export
+            need = self.s.baseline_s + item.hold_s + 1200  # + recovery and export
             if left is not None and left < need:
                 summary["stopped"] = f"deadline: {left:.0f}s left, item needs ~{need:.0f}s"
                 summary["left"] = [i.episode_id for i in todo[n:]]

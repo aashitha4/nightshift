@@ -161,6 +161,37 @@ class KubectlRestarter:
                 raise BackendError(f"{' '.join(args)} failed: {proc.stderr.strip()}")
 
 
+# --------------------------------------------------------------------------- container restarts
+
+
+class PodWatcher(Protocol):
+    def restarts(self, service: str) -> dict[str, tuple[int, str]]:
+        """pod name -> (container restarts, reason of the last termination or "")."""
+        ...
+
+
+class KubectlPodWatcher:
+    """Container restart counts per service, from the demo chart's `opentelemetry.io/name` pod label."""
+
+    def __init__(self, namespace: str, kubectl: str = "kubectl", context: str | None = None, timeout_s: int = 30):
+        self.namespace, self.kubectl, self.context, self.timeout_s = namespace, kubectl, context, timeout_s
+
+    def restarts(self, service: str) -> dict[str, tuple[int, str]]:
+        cmd = [self.kubectl] + (["--context", self.context] if self.context else []) + [
+            "-n", self.namespace, "get", "pods", "-l", f"opentelemetry.io/name={service}", "-o", "json"]
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=self.timeout_s)
+        if proc.returncode != 0:
+            raise BackendError(f"get pods for {service} failed: {proc.stderr.strip()}")
+        out: dict[str, tuple[int, str]] = {}
+        for pod in json.loads(proc.stdout).get("items", []):
+            n, reason = 0, ""
+            for cs in pod.get("status", {}).get("containerStatuses") or []:
+                n += int(cs.get("restartCount", 0))
+                reason = ((cs.get("lastState") or {}).get("terminated") or {}).get("reason") or reason
+            out[pod["metadata"]["name"]] = (n, reason)
+        return out
+
+
 class DockerRestarter:
     """Compose mode: the demo names each container after its service."""
 

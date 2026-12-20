@@ -79,6 +79,8 @@ faults:
     mechanism: readiness_failure
     bench_variants: ["on"]
     k8s_only: true
+    notes: Needs the cart readiness probe that infra/scripts/up.sh patches in (the chart has none); without it
+      the flag does nothing (wave 1, w01-0004, no effect twice).
   imageSlowLoad:
     root_cause_service: frontend-proxy
     affected_services: [frontend-proxy, image-provider]
@@ -133,6 +135,8 @@ faults:
     mechanism: memory_leak
     bench_variants: ["on"]
     revert_requires_restart: true
+    notes: Shows first as container restarts (the leak crash-loops the pod); span-metric SLOs follow minutes
+      later. Wave 1, w01-0014 was filed no_effect before restarts counted as impact.
   valkeyMemoryPressure:
     root_cause_service: cart
     affected_services: [cart, checkout, frontend]

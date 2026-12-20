@@ -5,7 +5,13 @@ import httpx
 import pytest
 import yaml
 
-from nightshift.chaos.backends import BackendError, FileFlagStore, KubectlFlagStore, OfrepVerifier
+from nightshift.chaos.backends import (
+    BackendError,
+    FileFlagStore,
+    KubectlFlagStore,
+    KubectlPodWatcher,
+    OfrepVerifier,
+)
 from nightshift.chaos.health import PrometheusHealthChecker, SloConfig
 from nightshift.cli import main
 
@@ -193,3 +199,22 @@ def test_cli_cycle_against_a_real_flag_file(tmp_path, capsys):
     assert "5 episodes for 5 faults, all reverted" in out and "impact not measured" in out
     assert json.loads(flag_file.read_text(encoding="utf-8")) == json.loads(FIXTURE.read_text(encoding="utf-8"))
     assert len(labels.read_text(encoding="utf-8").splitlines()) == 5
+
+
+def test_pod_watcher_sums_container_restarts_by_service_label(monkeypatch):
+    pods = {"items": [
+        {"metadata": {"name": "recommendation-1"}, "status": {"containerStatuses": [
+            {"restartCount": 2, "lastState": {"terminated": {"reason": "OOMKilled"}}}]}},
+        {"metadata": {"name": "recommendation-2"}, "status": {}},          # still pending: no statuses yet
+    ]}
+    seen = []
+
+    def fake_run(cmd, **kw):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(pods), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    out = KubectlPodWatcher("otel-demo", context="k3d-x").restarts("recommendation")
+    assert out == {"recommendation-1": (2, "OOMKilled"), "recommendation-2": (0, "")}
+    assert seen[0][-4:] == ["-l", "opentelemetry.io/name=recommendation", "-o", "json"]
+    assert "k3d-x" in seen[0]

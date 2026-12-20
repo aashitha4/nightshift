@@ -31,6 +31,11 @@ helm upgrade --install shop open-telemetry/opentelemetry-demo \
   --values "${ROOT}/infra/helm/values-nightshift.yaml" \
   --wait --timeout 20m
 
+echo "==> cart readiness probe (infra/helm/cart-readiness-patch.yaml)"
+kubectl --context "${CONTEXT}" -n "${NAMESPACE}" patch deploy cart \
+  --patch-file "${ROOT}/infra/helm/cart-readiness-patch.yaml"
+kubectl --context "${CONTEXT}" -n "${NAMESPACE}" rollout status deploy/cart --timeout=5m
+
 echo "==> pods"
 kubectl --context "${CONTEXT}" -n "${NAMESPACE}" get pods
 echo

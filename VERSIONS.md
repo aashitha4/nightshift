@@ -22,3 +22,5 @@ Every result NightShift publishes is tied to these. Change one, then note the da
 |---|---|
 | `ad` container CPU limit 500m (`infra/helm/values-nightshift.yaml`) | `adHighCpu` only shows up as throttling with a CPU limit |
 | `jaeger` memory limit 1500Mi, was 600Mi (`infra/helm/values-nightshift.yaml`) | OOM-killed on the first live run; the recorder needs traces for the whole episode |
+| `cart` gRPC readiness probe on 8080, every 5s, 3 failures (`infra/helm/cart-readiness-patch.yaml`, applied by `up.sh`; the chart's schema only allows httpGet probes) | `failedReadinessProbe` fails cart's health check, but the chart defines no probe, so the flag had no effect (wave 1, w01-0004 twice) |
+| `cart` gRPC readiness probe on 8080, every 5s, 3 failures (`infra/helm/values-nightshift.yaml`) | `failedReadinessProbe` fails cart's health check, but the chart defines no probe, so the flag had no effect (wave 1, w01-0004 twice) |

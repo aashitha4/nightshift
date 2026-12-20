@@ -10,6 +10,8 @@ Rules it enforces (each one is tested):
   * every episode, including failed ones, is written to the ground-truth log
   * at the end of each hold the shop's health is recorded; an episode with no visible impact ends as
     "no_effect" (safe, but not a usable bench sample) and the cycle retries it
+  * a container that restarts during the hold (a crash loop, an OOM kill) counts as impact, because the
+    span-metric SLOs can lag a crash by minutes
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
-from .backends import BackendError, FlagStore, FlagVerifier, Restarter
+from .backends import BackendError, FlagStore, FlagVerifier, PodWatcher, Restarter
 from .catalog import OFF_VARIANT, Catalog, Fault
 from .flags import active_faults, all_off, config_hash, injected_variant, set_variant
 from .groundtruth import GroundTruthLog, GroundTruthRecord, utcnow
@@ -49,6 +51,15 @@ class Settings:
     hold_poll_s: float = 0.0           # >0: check health during the hold to time the first impact
     is_kubernetes: bool = True
     demo_version: str = "3.2.0"
+    # >0: an episode that starts while the SLOs are red waits up to this long for them to clear instead of
+    # being refused. The aftermath of the previous episode (a restart, a lagging 5m window) is not a reason to
+    # stop a whole recording run. Active faults are still refused at once.
+    settle_timeout_s: float = 0.0
+    # Recovery needs this many clean health checks in a row, so one lucky check can't end an episode.
+    recovery_clean_checks: int = 1
+    # Pause after a restart before checking recovery: the restart's own errors reach the span-metric
+    # window only after a scrape or two.
+    restart_settle_s: float = 0.0
 
 
 @dataclass
@@ -80,12 +91,14 @@ class Orchestrator:
         health: HealthChecker | None = None,
         restarter: Restarter | None = None,
         settings: Settings | None = None,
+        pods: PodWatcher | None = None,
         log: Log = print,
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
     ):
         self.store, self.catalog, self.labels = store, catalog, labels
-        self.verifier, self.health, self.restarter = verifier, health, restarter
+        self.verifier, self.health, self.restarter, self.pods = verifier, health, restarter, pods
+        self._restart_base: dict[str, dict[str, int]] = {}
         self.s = settings or Settings()
         self.log, self.sleep, self.monotonic = log, sleep, monotonic
 
@@ -97,14 +110,54 @@ class Orchestrator:
     def check_health(self) -> HealthReport | None:
         return self.health.check() if self.health else None
 
-    def preflight(self) -> None:
-        """Raise NotCleanError unless the shop is in a clean baseline."""
+    def preflight(self, settle: bool = False) -> None:
+        """Raise NotCleanError unless the shop is in a clean baseline. settle: wait up to settle_timeout_s
+        for red SLOs to clear first."""
         active = self.active()
         if active:
             raise NotCleanError(f"faults already active: {active}. Run `nightshift chaos revert --all` first.")
         report = self.check_health()
+        if report is not None and not report.ok and settle and self.s.settle_timeout_s > 0:
+            deadline = self.monotonic() + self.s.settle_timeout_s
+            while not report.ok and self.monotonic() < deadline:
+                self.log(f"  … settling before the next episode: {'; '.join(report.problems)[:160]}")
+                self.sleep(self.s.recovery_poll_s)
+                report = self.check_health()
         if report is not None and not report.ok:
             raise NotCleanError("baseline SLOs not green: " + "; ".join(report.problems))
+
+    # ------------------------------------------------------------------ container restarts
+
+    def _watched(self, fault: Fault) -> list[str]:
+        return sorted({fault.root_cause_service, *fault.affected_services})
+
+    def _restart_counts(self, fault: Fault) -> dict[str, dict[str, int]] | None:
+        if self.pods is None or not self.s.is_kubernetes:
+            return None
+        try:
+            return {svc: {pod: n for pod, (n, _) in self.pods.restarts(svc).items()} for svc in self._watched(fault)}
+        except Exception as exc:  # restarts are an extra signal; never fail an episode over them
+            self.log(f"  ! restart count unavailable: {exc}")
+            return None
+
+    def restart_problems(self, fault: Fault, episode_id: str) -> dict[str, list[str]]:
+        """Services whose containers restarted since the fault went in, as health-style problems."""
+        base = self._restart_base.get(episode_id)
+        if base is None or self.pods is None:
+            return {}
+        problems: dict[str, list[str]] = {}
+        for svc in self._watched(fault):
+            try:
+                now = self.pods.restarts(svc)
+            except Exception as exc:
+                self.log(f"  ! restart count unavailable for {svc}: {exc}")
+                continue
+            before = base.get(svc, {})
+            new = sum(max(0, n - before.get(pod, 0)) for pod, (n, _) in now.items())
+            if new:
+                reasons = sorted({r for _, r in now.values() if r})
+                problems[svc] = [f"container restarted {new}x" + (f" ({', '.join(reasons)})" if reasons else "")]
+        return problems
 
     # ------------------------------------------------------------------ writes
 
@@ -168,13 +221,17 @@ class Orchestrator:
         if self.health is None:
             return None
         deadline = self.monotonic() + self.s.recovery_timeout_s
+        need, clean = max(1, self.s.recovery_clean_checks), 0
         while True:
             report = self.health.check()
-            if report.ok:
+            clean = clean + 1 if report.ok else 0
+            if clean >= need:
                 return report
             if self.monotonic() >= deadline:
-                raise NotCleanError("did not recover: " + "; ".join(report.problems))
-            self.log(f"  … waiting for recovery: {'; '.join(report.problems)[:160]}")
+                raise NotCleanError("did not recover: " + ("; ".join(report.problems) if not report.ok else
+                                                           f"only {clean} of {need} clean checks in a row"))
+            if not report.ok:
+                self.log(f"  … waiting for recovery: {'; '.join(report.problems)[:160]}")
             self.sleep(self.s.recovery_poll_s)
 
     # ------------------------------------------------------------------ episodes
@@ -193,7 +250,7 @@ class Orchestrator:
         )
         raised = False
         try:
-            self.preflight()
+            self.preflight(settle=True)
             if before_inject is not None:
                 before_inject(rec)
                 self.preflight()
@@ -206,6 +263,9 @@ class Orchestrator:
                 raise
             rec.injected_at = rec.verified_at = utcnow()
             rec.status = "aborted"  # becomes "completed" only after a clean recovery
+            counts = self._restart_counts(fault)
+            if counts is not None:
+                self._restart_base[rec.episode_id] = counts
             yield rec
         except BaseException as exc:
             raised = True
@@ -215,6 +275,7 @@ class Orchestrator:
             # inject_failed may still have written the file (e.g. flagd never confirmed), so revert too
             if rec.injected_at is not None or rec.status == "inject_failed":
                 self._finish(fault, rec, aborted=raised or rec.status != "aborted")
+            self._restart_base.pop(rec.episode_id, None)
             self.labels.append(rec)
             self.log(f"■ {rec.episode_id}: {rec.status}"
                      + (f", recovered in {rec.recovery_seconds:.0f}s" if rec.recovery_seconds else ""))
@@ -240,6 +301,8 @@ class Orchestrator:
                     rec.restarted_services.append(fault.root_cause_service)
                 except Exception as exc:
                     rec.notes.append(f"restart failed: {exc}")
+                if self.s.restart_settle_s > 0:
+                    self.sleep(self.s.restart_settle_s)
         try:
             self.wait_until_clean()
             rec.recovered_at = utcnow()
@@ -260,6 +323,8 @@ class Orchestrator:
             self.log(f"  ! impact check failed: {exc}")
             return
         rec.impact = {s.service: list(s.problems) for s in report.services if s.problems}
+        for svc, problems in self.restart_problems(fault, rec.episode_id).items():
+            rec.impact.setdefault(svc, []).extend(problems)
         expected = {fault.root_cause_service, *fault.affected_services}
         rec.impact_visible = bool(expected & rec.impact.keys())
         if rec.impact_visible:
@@ -285,11 +350,15 @@ class Orchestrator:
                 except Exception as exc:
                     self.log(f"  ! health poll failed: {exc}")
                     continue
-                if not report.ok:
+                firing = {s.service: list(s.problems) for s in report.services if s.problems}
+                for svc, problems in self.restart_problems(fault, rec.episode_id).items():
+                    firing.setdefault(svc, []).extend(problems)
+                if firing:
                     rec.first_impact_at = utcnow()
-                    rec.first_impact = {s.service: list(s.problems) for s in report.services if s.problems}
+                    rec.first_impact = firing
+                    shown = "; ".join(f"{s}: {p}" for s, ps in firing.items() for p in ps)
                     self.log(f"  ⚑ first impact after {hold_s - left + min(self.s.hold_poll_s, left):.0f}s: "
-                             f"{'; '.join(report.problems)[:120]}")
+                             f"{shown[:120]}")
         self.measure_impact(fault, rec)
 
     def run_episode(self, fault: Fault, variant: str, hold_s: float) -> GroundTruthRecord:

@@ -16,6 +16,7 @@ from .chaos.backends import (
     DockerRestarter,
     FileFlagStore,
     KubectlFlagStore,
+    KubectlPodWatcher,
     KubectlRestarter,
     OfrepVerifier,
 )
@@ -54,18 +55,19 @@ def build(args: argparse.Namespace) -> Orchestrator:
     if env["kind"] == "kubernetes":
         store = KubectlFlagStore(namespace=env["namespace"], context=env.get("kube_context"))
         restarter = KubectlRestarter(namespace=env["namespace"], context=env.get("kube_context"))
+        pods = KubectlPodWatcher(namespace=env["namespace"], context=env.get("kube_context"))
     else:
         flag_file = Path(args.flag_file or env["flag_file"])
         if not flag_file.is_absolute():
             flag_file = (args.envs.parent.parent / flag_file).resolve()
-        store, restarter = FileFlagStore(flag_file), DockerRestarter()
+        store, restarter, pods = FileFlagStore(flag_file), DockerRestarter(), None
     verifier = None if args.no_verify else OfrepVerifier(env["ofrep_url"])
     health = None if args.skip_health else PrometheusHealthChecker(env["prom_url"], SloConfig.load(args.slo))
     settings = Settings(env=env["name"], is_kubernetes=env["kind"] == "kubernetes",
                         recovery_timeout_s=args.recovery_timeout, allow_multi=args.allow_multi,
                         no_effect_retries=getattr(args, "retries", 1))
     return Orchestrator(store, catalog, GroundTruthLog(args.labels), verifier=verifier, health=health,
-                        restarter=restarter, settings=settings)
+                        restarter=restarter, settings=settings, pods=pods)
 
 
 # --------------------------------------------------------------------------- commands
@@ -205,6 +207,9 @@ def cmd_bench_record(args: argparse.Namespace) -> int:
 
     orch = build(args)
     orch.s.hold_poll_s, orch.s.no_effect_retries = args.poll, 0  # the recorder does its own retries
+    # A recording run should ride out the previous episode's aftermath rather than stop (wave 1: a restart's
+    # errors reached the 5m window after the recovery check passed, and the next preflight ended the shard).
+    orch.s.settle_timeout_s, orch.s.recovery_clean_checks, orch.s.restart_settle_s = 900.0, 3, 120.0
     env = load_env(args.envs, args.env)
     items = shard(_plan(args), args.shard, args.of)
     out = Path(args.out)

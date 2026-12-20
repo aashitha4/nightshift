@@ -1,0 +1,16 @@
+# Strategic-merge patch for deploy/cart, applied by infra/scripts/up.sh after the Helm install.
+#
+# failedReadinessProbe makes cart's gRPC health check report unhealthy, but chart 0.43.1 defines no readiness
+# probe for cart (and its values schema only accepts httpGet probes, so it can't be set through values).
+# Without a probe nothing ever asks, and wave 1 recorded the fault twice with no effect. With it, Kubernetes
+# takes the pod out of the Service while the flag is on, and checkout and frontend lose cart.
+spec:
+  template:
+    spec:
+      containers:
+        - name: cart
+          readinessProbe:
+            grpc:
+              port: 8080
+            periodSeconds: 5
+            failureThreshold: 3

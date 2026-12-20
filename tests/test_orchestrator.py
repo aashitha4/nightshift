@@ -223,3 +223,96 @@ def test_hold_polling_times_the_first_impact(rig, catalog):
     assert rec.first_impact_at is not None and "payment" in rec.first_impact
     assert rec.impact_visible is True
     assert sum(rig.clock.slept[-5:]) >= 100 or rig.clock.now >= 100
+
+
+def test_an_episode_waits_for_red_slos_to_settle_when_asked(rig, catalog):
+    # Wave 1: the previous episode's restart left the frontend red for a minute; the next preflight refused
+    # and the whole shard stopped. With settle_timeout_s the episode waits it out instead.
+    rig.health = type(rig.health)(rig.store, catalog, recovery_checks=3, start_unhealthy=True)
+    rec = rig.make(settle_timeout_s=300, recovery_poll_s=15).run_episode(
+        *parse_flag_spec("adFailure", catalog), hold_s=10)
+    assert rec.status == "completed"
+    assert sum("settling before the next episode" in line for line in rig.logs) == 3
+
+
+def test_settling_gives_up_after_its_timeout(rig, catalog):
+    rig.health = type(rig.health)(rig.store, catalog, recovery_checks=100, start_unhealthy=True)
+    with pytest.raises(NotCleanError, match="SLOs not green"):
+        rig.make(settle_timeout_s=60, recovery_poll_s=15).run_episode(*parse_flag_spec("adFailure", catalog),
+                                                                      hold_s=10)
+    assert rig.store.writes == 0
+
+
+def test_recovery_needs_several_clean_checks_in_a_row(rig, catalog):
+    class Flicker:  # clean, red, clean, clean, clean ... after the revert
+        def __init__(self):
+            self.after_revert = []
+
+        def check(self):
+            from nightshift.chaos.health import HealthReport, ServiceHealth
+            if active_faults(rig.store.config, catalog):
+                return HealthReport([ServiceHealth("ad", 0.3, 100.0, ["bad"])])
+            if rig.store.writes == 0:
+                return HealthReport([])
+            self.after_revert.append(1)
+            bad = len(self.after_revert) == 2
+            return HealthReport([ServiceHealth("frontend", 0.3, 100.0, ["bad"] if bad else [])])
+
+    rig.health = Flicker()
+    rec = rig.make(recovery_clean_checks=3, recovery_poll_s=15).run_episode(
+        *parse_flag_spec("adFailure", catalog), hold_s=10)
+    assert rec.status == "completed"
+    assert len(rig.health.after_revert) == 5          # 1 clean, 1 red (resets), then 3 clean
+
+
+def test_a_restart_is_followed_by_a_pause_before_recovery_is_checked(rig, catalog):
+    rec = rig.make(restart_settle_s=120).run_episode(*parse_flag_spec("emailMemoryLeak:1000x", catalog), hold_s=30)
+    assert rec.status == "completed" and 120 in rig.clock.slept
+    assert rec.recovery_seconds is not None
+
+
+class _Pods:
+    """Restart counts per service: `crash` gains one restart per look while a fault is active (a crash loop)."""
+
+    def __init__(self, rig, catalog, crash: str, reason: str = "OOMKilled"):
+        self.rig, self.catalog, self.crash, self.reason = rig, catalog, crash, reason
+        self.count = 0
+
+    def restarts(self, service):
+        if service != self.crash:
+            return {f"{service}-abc": (0, "")}
+        if active_faults(self.rig.store.config, self.catalog):
+            self.count += 1
+        return {f"{service}-abc": (self.count, self.reason if self.count else "")}
+
+
+def test_a_container_restart_during_the_hold_counts_as_impact(rig, catalog):
+    # Wave 1, w01-0014: recommendation was crash-looping mid-hold, but the 5m span window had not caught up
+    # when the impact check ran, so the episode was filed as no_effect.
+    class Blind:
+        def check(self):
+            from nightshift.chaos.health import HealthReport
+            return HealthReport([])
+
+    rig.health = Blind()
+    orch = rig.make(hold_poll_s=30)
+    orch.pods = _Pods(rig, catalog, crash="recommendation")
+    rec = orch.run_episode(*parse_flag_spec("recommendationCacheFailure", catalog), hold_s=100)
+    assert rec.impact_visible is True and rec.status == "completed"
+    assert rec.first_impact == {"recommendation": ["container restarted 1x (OOMKilled)"]}
+    assert rec.impact["recommendation"][0].startswith("container restarted") and "OOMKilled" in rec.impact[
+        "recommendation"][0]
+    assert rec.first_impact_at is not None
+
+
+def test_restart_counts_are_ignored_off_kubernetes_and_when_kubectl_fails(rig, catalog):
+    class Broken:
+        def restarts(self, service):
+            raise RuntimeError("kubectl: connection refused")
+
+    orch = rig.make()
+    orch.pods = Broken()
+    rec = orch.run_episode(*parse_flag_spec("paymentFailure:50%", catalog), hold_s=30)
+    assert rec.status == "completed"                   # health still saw it; restarts are only extra
+    assert any("restart count unavailable" in line for line in rig.logs)
+    assert orch._restart_base == {}
