@@ -35,6 +35,10 @@ faults:
     affected_services: [agent]
     mechanism: agent_runaway_loop
     bench_variants: ["on"]
+    usable: false
+    notes: >-
+      No SLO breach on wave 1 (2 tries): agent CPU 0.05 -> 0.12 cores, a few internal span errors, server p95
+      ~1.1 s. A cost or call-volume alert would catch it; the bench is SLO-alert driven, so it is left out.
   aiSlowResponse:
     root_cause_service: agent
     affected_services: [agent]
@@ -52,7 +56,10 @@ faults:
     affected_services: [cart]
     mechanism: telemetry_cardinality
     bench_variants: ["on"]
-    notes: No user impact; the correct outcome is "observability degraded", escalate.
+    usable: false
+    notes: >-
+      No user impact, so no SLO alert ever fires (wave 1, 2 tries) and there is no incident to diagnose.
+      Kept for a later "observability degraded" alert type.
   emailMemoryLeak:
     root_cause_service: email
     affected_services: [email, checkout]

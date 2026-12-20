@@ -46,3 +46,9 @@ services:
     span_kind: SPAN_KIND_CONSUMER
     max_p95_ms: 500  # healthy 90-150 ms; kafkaQueueProblems=1sec (~1 s/record) stayed under 1500 on wave 91
     # Confirmed on live run 3: ~20k "process orders" consumer spans per run, healthy p95 90-150 ms.
+  # LLM-backed shopping assistant. Healthy server p95 ~185 ms against the demo's mock LLM;
+  # aiSlowResponse=5sec took it to 14,750 ms on wave 1 and nothing alerted, because agent was not listed.
+  # Little traffic (~0.08 requests/s), so a window with no data is not a problem.
+  agent:
+    max_p95_ms: 5000
+    optional: true
