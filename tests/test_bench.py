@@ -381,6 +381,32 @@ def test_hub_sink_pushes_bundle_label_and_marker_to_separate_repos(tmp_path, cat
     assert sink.done(1) == {"w01-0003", "w01-0000"}
 
 
+def test_push_existing_uploads_complete_bundles_labels_and_markers(tmp_path):
+    calls = []
+
+    class Api:
+        def create_repo(self, repo, **kw):
+            pass
+
+        def upload_folder(self, **kw):
+            calls.append(kw)
+
+    for ep in ("w01-0000", "w01-0001"):
+        (tmp_path / "episodes" / ep).mkdir(parents=True)
+        (tmp_path / "episodes" / ep / "meta.json").write_text("{}")
+        (tmp_path / "labels").mkdir(exist_ok=True)
+        (tmp_path / "labels" / f"{ep}.json").write_text("{}")
+    (tmp_path / "episodes" / "w01-0002").mkdir()                        # interrupted mid-write: no meta.json
+    LocalSink(tmp_path).mark(tmp_path, 1, "w01-0000", {"final_status": "completed"})
+    counts = HubSink(tmp_path, "me/bench", "tok", api=Api()).push_existing(tmp_path)
+    assert counts == {"episodes": 2, "labels": 2, "markers": 1}
+    data, labels = calls
+    assert data["repo_id"] == "me/bench" and labels["repo_id"] == "me/bench-labels"
+    assert "episodes/w01-0002/*" not in data["allow_patterns"] and "progress/*/*.json" in data["allow_patterns"]
+    assert not any("labels" in p for p in data["allow_patterns"])           # the answer key stays separate
+    assert labels["allow_patterns"] == ["labels/w01-0000.json", "labels/w01-0001.json"]
+
+
 def test_cli_bench_plan(capsys):
     from nightshift.cli import main
     assert main(["bench", "plan", "--wave", "1", "--size", "6", "--shard", "1", "--of", "3"]) == 0

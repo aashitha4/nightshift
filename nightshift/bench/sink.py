@@ -63,6 +63,23 @@ class HubSink(LocalSink):
                              path_or_fileobj=str(root / "labels" / f"{episode_id}.json"),
                              path_in_repo=f"labels/{episode_id}.json", commit_message=f"label {episode_id}")
 
+    def push_existing(self, root: Path) -> dict[str, int]:
+        """Upload bundles recorded before this repo was set up (e.g. restored from CI artifacts): complete
+        bundles (those with meta.json), their labels to the labels repo, and the progress markers. One commit
+        per repo; files already there with the same content are skipped by the Hub."""
+        episodes = sorted(p.parent.name for p in (root / "episodes").glob("*/meta.json"))
+        labels = [e for e in episodes if (root / "labels" / f"{e}.json").exists()]
+        markers = list((root / "progress").glob("wave-*/*.json"))
+        if episodes or markers:
+            self.api.upload_folder(repo_id=self.repo, repo_type="dataset", folder_path=str(root),
+                                   allow_patterns=[f"episodes/{e}/*" for e in episodes] + ["progress/*/*.json"],
+                                   commit_message=f"{len(episodes)} episodes, {len(markers)} progress markers")
+        if labels:
+            self.api.upload_folder(repo_id=self.labels_repo, repo_type="dataset", folder_path=str(root),
+                                   allow_patterns=[f"labels/{e}.json" for e in labels],
+                                   commit_message=f"{len(labels)} labels")
+        return {"episodes": len(episodes), "labels": len(labels), "markers": len(markers)}
+
     def mark(self, root: Path, wave: int, item_id: str, marker: dict[str, Any]) -> None:
         super().mark(root, wave, item_id, marker)
         p = _marker_path(root, wave, item_id)

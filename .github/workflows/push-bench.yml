@@ -1,0 +1,54 @@
+# Upload a recorded wave to Hugging Face after the fact: for waves recorded before the HF_TOKEN secret and
+# NIGHTSHIFT_HF_REPO variable existed (their bundles are only in CI artifacts, kept 30 days).
+name: push-bench
+
+on:
+  workflow_dispatch:
+    inputs:
+      wave:
+        description: "Wave number to push"
+        required: true
+        type: number
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  push:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      NIGHTSHIFT_HF_REPO: ${{ vars.NIGHTSHIFT_HF_REPO }}
+    steps:
+      - name: Check the Hugging Face settings
+        run: |
+          if [ -z "$HF_TOKEN" ] || [ -z "$NIGHTSHIFT_HF_REPO" ]; then
+            echo "::error::Add the HF_TOKEN secret and the NIGHTSHIFT_HF_REPO variable (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q -e ".[bench]"
+      - name: Collect wave ${{ inputs.wave }} from earlier record-bench runs (newest copy of each file wins)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p bench/out
+          for id in $(gh run list -R "$GITHUB_REPOSITORY" -w record-bench.yml -L 60 --json databaseId -q '.[].databaseId'); do
+            tmp=$(mktemp -d)
+            if gh run download "$id" -R "$GITHUB_REPOSITORY" -p "bench-wave-${{ inputs.wave }}-shard-*" -D "$tmp" >/dev/null 2>&1; then
+              for shard in "$tmp"/*/; do
+                for d in episodes labels progress; do [ -d "$shard$d" ] && cp -rn "$shard$d" bench/out/; done
+              done
+              echo "run $id: $(ls "$tmp" | wc -l) shard artifacts"
+            fi
+            rm -rf "$tmp"
+          done
+          echo "finished items: $(find bench/out/progress -name '*.json' 2>/dev/null | wc -l)"
+          echo "bundles: $(find bench/out/episodes -name meta.json 2>/dev/null | wc -l)"
+      - name: Push to Hugging Face (both datasets private)
+        run: nightshift bench push --out bench/out

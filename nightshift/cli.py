@@ -234,6 +234,18 @@ def cmd_bench_record(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def cmd_bench_push(args: argparse.Namespace) -> int:
+    from .bench.sink import HubSink
+    token, repo = os.environ.get("HF_TOKEN"), args.hf_repo or os.environ.get("NIGHTSHIFT_HF_REPO")
+    if not (token and repo):
+        print("✗ needs HF_TOKEN and a repo (--hf-repo or NIGHTSHIFT_HF_REPO)", file=sys.stderr)
+        return 2
+    counts = HubSink(Path(args.out), repo, token).push_existing(Path(args.out))
+    print(f"pushed to hf://datasets/{repo}: {counts['episodes']} episodes, {counts['markers']} progress markers; "
+          f"{counts['labels']} labels to {repo}-labels (both private)")
+    return 0
+
+
 def cmd_bench_index(args: argparse.Namespace) -> int:
     from .bench.index import write_index
     idx = write_index(Path(args.out))
@@ -317,6 +329,10 @@ def make_parser() -> argparse.ArgumentParser:
     sp.add_argument("--deadline-min", type=float, default=None, help="stop starting episodes after this long")
     sp.add_argument("--hf-repo", default=None, help="HF dataset repo (or NIGHTSHIFT_HF_REPO); needs HF_TOKEN")
     sp.set_defaults(fn=cmd_bench_record)
+    sp = bsub.add_parser("push", help="upload bundles already on disk (e.g. from CI artifacts) to Hugging Face")
+    sp.add_argument("--out", default="bench/out")
+    sp.add_argument("--hf-repo", default=None, help="HF dataset repo (or NIGHTSHIFT_HF_REPO); needs HF_TOKEN")
+    sp.set_defaults(fn=cmd_bench_push)
     sp = bsub.add_parser("index", help="manifest with checksums, and a coverage report")
     sp.add_argument("--out", default="bench/out")
     sp.set_defaults(fn=cmd_bench_index)
