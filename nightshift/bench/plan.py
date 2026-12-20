@@ -2,12 +2,19 @@
 
 The plan is a pure function of (catalog, wave, size, seed), so every job computes the same list and
 takes its own slice. Episode ids are stable (w01-0007), which is what makes recording resumable.
+
+Because it depends on the catalog, editing faults.yaml re-shuffles every wave computed afterwards. A wave
+is therefore frozen (bench/plans/wave-NN.json, committed) before it is recorded, and a frozen plan wins
+over the computed one: catalog changes reach new waves, never a half-recorded one.
 """
 
 from __future__ import annotations
 
+import json
 import random
 from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
 
 from ..chaos.catalog import Catalog
 
@@ -45,6 +52,24 @@ def plan_wave(catalog: Catalog, wave: int, size: int, seed: int | None = None,
         variant_turn[flag] += 1
         lo, hi = hold_range_s
         items.append(PlanItem(f"w{wave:02d}-{i:04d}", flag, variant, rng.randint(lo, hi) if hi > lo else lo))
+    return items
+
+
+def frozen_path(plans_dir: Path, wave: int) -> Path:
+    return Path(plans_dir) / f"wave-{wave:02d}.json"
+
+
+def freeze(items: list[PlanItem], path: Path, **info: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    doc = {**info, "size": len(items), "items": [i.as_dict() for i in items]}
+    path.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+
+
+def load_frozen(path: Path) -> list[PlanItem]:
+    doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    items = [PlanItem(**i) for i in doc["items"]]
+    if len(items) != doc.get("size", len(items)) or len({i.episode_id for i in items}) != len(items):
+        raise ValueError(f"{path}: corrupt plan (size or duplicate ids)")
     return items
 
 

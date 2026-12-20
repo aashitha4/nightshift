@@ -29,6 +29,7 @@ from .chaos.orchestrator import Orchestrator, OrchestratorError, Settings
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ENVS = REPO_ROOT / "infra" / "envs.yaml"
 DEFAULT_LABELS = REPO_ROOT / "bench" / "labels" / "ground_truth.jsonl"
+DEFAULT_PLANS = REPO_ROOT / "bench" / "plans"
 
 # Week-1 acceptance set: five faults, five different mechanisms, all visible within a couple of minutes.
 WEEK1_CYCLE = [
@@ -181,15 +182,40 @@ def cmd_labels(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------- bench
 
 
-def _plan(args: argparse.Namespace):
-    from .bench.plan import plan_wave
+def _plan(args: argparse.Namespace, *, use_frozen: bool = True):
+    """The wave's frozen plan if there is one (see bench/plan.py), else one computed from the catalog."""
+    from .bench.plan import frozen_path, load_frozen, plan_wave
+    path = frozen_path(args.plans, args.wave)
+    if use_frozen and path.exists():
+        if args.seed is not None or args.hold or args.flags:
+            raise SystemExit(f"wave {args.wave} is frozen in {path}; --seed/--hold/--flags can't change it")
+        items = load_frozen(path)
+        if args.size != len(items):
+            raise SystemExit(f"wave {args.wave} is frozen with {len(items)} items ({path}), not --size {args.size}")
+        print(f"plan: frozen {path.name} ({len(items)} items)", file=sys.stderr)
+        return items
     hold = (args.hold, args.hold) if args.hold else (300, 480)
     flags = args.flags.split(",") if args.flags else None
     return plan_wave(Catalog.load(), args.wave, args.size, seed=args.seed, hold_range_s=hold, flags=flags)
 
 
+def _git_head() -> str | None:
+    import subprocess
+    proc = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "--short", "HEAD"], capture_output=True,
+                          text=True, check=False)
+    return proc.stdout.strip() or None
+
+
 def cmd_bench_plan(args: argparse.Namespace) -> int:
-    from .bench.plan import shard
+    from .bench.plan import freeze, frozen_path, shard
+    if args.freeze:
+        path = frozen_path(args.plans, args.wave)
+        if path.exists() and not args.force:
+            raise SystemExit(f"{path} exists; a recorded wave must not change (pass --force to overwrite)")
+        items = _plan(args, use_frozen=False)
+        freeze(items, path, wave=args.wave, seed=args.seed, catalog_commit=_git_head())
+        print(f"froze wave {args.wave}: {len(items)} items -> {path}. Commit it before recording.")
+        return 0
     items = _plan(args)
     if args.shard is not None:
         items = shard(items, args.shard, args.of)
@@ -211,6 +237,10 @@ def cmd_bench_record(args: argparse.Namespace) -> int:
     # errors reached the 5m window after the recovery check passed, and the next preflight ended the shard).
     orch.s.settle_timeout_s, orch.s.recovery_clean_checks, orch.s.restart_settle_s = 900.0, 3, 120.0
     env = load_env(args.envs, args.env)
+    from .bench.plan import frozen_path
+    if not frozen_path(args.plans, args.wave).exists():
+        print(f"! wave {args.wave} has no frozen plan: a later catalog change would re-shuffle it under a resume. "
+              f"Run `nightshift bench plan --wave {args.wave} --size {args.size} --freeze` and commit the file.")
     items = shard(_plan(args), args.shard, args.of)
     out = Path(args.out)
     token, repo = os.environ.get("HF_TOKEN"), args.hf_repo or os.environ.get("NIGHTSHIFT_HF_REPO")
@@ -316,11 +346,14 @@ def make_parser() -> argparse.ArgumentParser:
         sp.add_argument("--seed", type=int, default=None, help="default: derived from the wave number")
         sp.add_argument("--hold", type=int, default=None, help="fixed hold in seconds (default: random 300-480)")
         sp.add_argument("--flags", default=None, help="comma list of flags to plan (default: all bench faults)")
+        sp.add_argument("--plans", type=Path, default=DEFAULT_PLANS, help="where frozen wave plans live")
 
     sp = bsub.add_parser("plan", help="print a wave plan (or one shard of it)")
     plan_args(sp)
     sp.add_argument("--shard", type=int, default=None)
     sp.add_argument("--of", type=int, default=1)
+    sp.add_argument("--freeze", action="store_true", help="write bench/plans/wave-NN.json (commit it before recording)")
+    sp.add_argument("--force", action="store_true", help="with --freeze: overwrite an existing frozen plan")
     sp.set_defaults(fn=cmd_bench_plan)
     sp = bsub.add_parser("record", help="record this shard's episodes as bundles")
     common(sp)

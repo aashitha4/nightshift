@@ -64,7 +64,9 @@ faults:
     root_cause_service: email
     affected_services: [email, checkout]
     mechanism: memory_leak
-    bench_variants: ["100x", "1000x", "10000x"]
+    # 100x dropped after wave 1: email (100Mi limit) grew ~58 -> 63 MB over a 333s hold, so it would need ~45
+    # minutes to reach its limit. Holds are 5-8 minutes. Wave 1's w01-0006 (100x) was no effect twice.
+    bench_variants: ["1000x", "10000x"]
     revert_requires_restart: true
   emitRawPii:
     root_cause_service: checkout
@@ -106,6 +108,11 @@ faults:
     affected_services: [frontend, frontend-proxy]
     mechanism: traffic_surge
     bench_variants: ["on"]
+    usable: false
+    notes: >-
+      Not an incident on this cluster. Wave 1 (w01-0001, two tries): frontend calls/s went from 5.3 to 9.7 on
+      average over the hold (peak 58), with no SLO breach on frontend or frontend-proxy. The bench is
+      alert-driven, so a surge the shop absorbs has nothing to diagnose.
   paymentFailure:
     root_cause_service: payment
     affected_services: [payment, checkout, frontend]

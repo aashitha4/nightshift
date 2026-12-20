@@ -409,9 +409,9 @@ def test_push_existing_uploads_complete_bundles_labels_and_markers(tmp_path):
 
 def test_cli_bench_plan(capsys):
     from nightshift.cli import main
-    assert main(["bench", "plan", "--wave", "1", "--size", "6", "--shard", "1", "--of", "3"]) == 0
+    assert main(["bench", "plan", "--wave", "9", "--size", "6", "--shard", "1", "--of", "3"]) == 0
     out = capsys.readouterr().out
-    assert "w01-0001" in out and "w01-0004" in out and "2 items" in out
+    assert "w09-0001" in out and "w09-0004" in out and "2 items" in out
 
 
 @pytest.mark.parametrize("bad", [-1, 3])
@@ -482,3 +482,33 @@ def test_bundle_never_mentions_the_injection_mechanism(catalog, tmp_path):
         assert "adFailure" not in text, f.name
         for word in ("flagd", "feature_flag", "openfeature"):
             assert word not in text.lower(), (f.name, word)
+
+
+def test_a_frozen_plan_wins_over_the_catalog_and_pins_its_size(tmp_path, capsys):
+    from nightshift.cli import main
+    plans = tmp_path / "plans"
+    assert main(["bench", "plan", "--wave", "7", "--size", "6", "--plans", str(plans), "--freeze"]) == 0
+    frozen = json.loads((plans / "wave-07.json").read_text(encoding="utf-8"))
+    assert frozen["size"] == 6 and len(frozen["items"]) == 6
+    # Hand-edit the frozen file: the edit must be what `plan` prints, not a fresh computation.
+    frozen["items"][0]["flag"], frozen["items"][0]["variant"] = "adFailure", "on"
+    (plans / "wave-07.json").write_text(json.dumps(frozen), encoding="utf-8")
+    capsys.readouterr()
+    assert main(["bench", "plan", "--wave", "7", "--size", "6", "--plans", str(plans)]) == 0
+    assert "w07-0000  adFailure=on" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="frozen with 6 items"):
+        main(["bench", "plan", "--wave", "7", "--size", "8", "--plans", str(plans)])
+    with pytest.raises(SystemExit, match="exists"):
+        main(["bench", "plan", "--wave", "7", "--size", "6", "--plans", str(plans), "--freeze"])
+
+
+def test_wave_one_is_frozen_with_what_was_recorded():
+    from nightshift.bench.plan import load_frozen
+    from nightshift.cli import DEFAULT_PLANS
+    items = load_frozen(DEFAULT_PLANS / "wave-01.json")
+    assert len(items) == 20
+    by_id = {i.episode_id: (i.flag, i.variant) for i in items}
+    # Spot checks against the recorded bundles; the computed plan has moved on since faults were excluded.
+    assert by_id["w01-0004"] == ("failedReadinessProbe", "on")
+    assert by_id["w01-0014"] == ("recommendationCacheFailure", "on")
+    assert by_id["w01-0019"] == ("adHighCpu", "on")

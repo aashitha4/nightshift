@@ -1,0 +1,129 @@
+{
+ "wave": 1,
+ "seed": null,
+ "catalog_commit": "0bcce20",
+ "note": "Frozen after the fact from the catalog both wave-1 runs used (0bcce20); later catalog edits re-shuffled the computed plan.",
+ "size": 20,
+ "items": [
+  {
+   "episode_id": "w01-0000",
+   "flag": "aiSlowResponse",
+   "variant": "5sec",
+   "hold_s": 304
+  },
+  {
+   "episode_id": "w01-0001",
+   "flag": "loadGeneratorFloodHomepage",
+   "variant": "on",
+   "hold_s": 444
+  },
+  {
+   "episode_id": "w01-0002",
+   "flag": "productCatalogLockContention",
+   "variant": "on",
+   "hold_s": 325
+  },
+  {
+   "episode_id": "w01-0003",
+   "flag": "valkeyMemoryPressure",
+   "variant": "on",
+   "hold_s": 462
+  },
+  {
+   "episode_id": "w01-0004",
+   "flag": "failedReadinessProbe",
+   "variant": "on",
+   "hold_s": 404
+  },
+  {
+   "episode_id": "w01-0005",
+   "flag": "productCatalogFailure",
+   "variant": "on",
+   "hold_s": 475
+  },
+  {
+   "episode_id": "w01-0006",
+   "flag": "emailMemoryLeak",
+   "variant": "100x",
+   "hold_s": 333
+  },
+  {
+   "episode_id": "w01-0007",
+   "flag": "adFailure",
+   "variant": "on",
+   "hold_s": 325
+  },
+  {
+   "episode_id": "w01-0008",
+   "flag": "aiRunawayAgent",
+   "variant": "on",
+   "hold_s": 364
+  },
+  {
+   "episode_id": "w01-0009",
+   "flag": "paymentFailure",
+   "variant": "10%",
+   "hold_s": 411
+  },
+  {
+   "episode_id": "w01-0010",
+   "flag": "intlShippingSlowdown",
+   "variant": "5sec",
+   "hold_s": 451
+  },
+  {
+   "episode_id": "w01-0011",
+   "flag": "imageSlowLoad",
+   "variant": "5sec",
+   "hold_s": 319
+  },
+  {
+   "episode_id": "w01-0012",
+   "flag": "paymentUnreachable",
+   "variant": "on",
+   "hold_s": 439
+  },
+  {
+   "episode_id": "w01-0013",
+   "flag": "kafkaConsumerDead",
+   "variant": "on",
+   "hold_s": 442
+  },
+  {
+   "episode_id": "w01-0014",
+   "flag": "recommendationCacheFailure",
+   "variant": "on",
+   "hold_s": 400
+  },
+  {
+   "episode_id": "w01-0015",
+   "flag": "cartFailure",
+   "variant": "50%",
+   "hold_s": 322
+  },
+  {
+   "episode_id": "w01-0016",
+   "flag": "kafkaQueueProblems",
+   "variant": "1sec",
+   "hold_s": 378
+  },
+  {
+   "episode_id": "w01-0017",
+   "flag": "adManualGc",
+   "variant": "on",
+   "hold_s": 389
+  },
+  {
+   "episode_id": "w01-0018",
+   "flag": "cartMetricCardinalityOverflow",
+   "variant": "on",
+   "hold_s": 342
+  },
+  {
+   "episode_id": "w01-0019",
+   "flag": "adHighCpu",
+   "variant": "on",
+   "hold_s": 402
+  }
+ ]
+}

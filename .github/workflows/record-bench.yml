@@ -77,7 +77,22 @@ jobs:
             rm -rf "$tmp"
           done
           echo "finished items now: $(find bench/out/progress -name '*.json' 2>/dev/null | wc -l)"
+      - name: Anything left in this shard?
+        id: todo
+        run: |
+          # A shard whose items are all finished skips the ~20-minute cluster setup. With a Hugging Face sink
+          # the markers live there, so the recorder decides.
+          if [ -n "$HF_TOKEN" ]; then echo "left=see-hf" >> "$GITHUB_OUTPUT"; exit 0; fi
+          w=$(printf '%02d' "${{ inputs.wave }}")
+          ids=$(nightshift bench plan --wave "${{ inputs.wave }}" --size "${{ inputs.size }}" \
+                --shard "${{ matrix.shard }}" --of "${{ inputs.shards }}" ${HOLD:+--hold "$HOLD"} ${FLAGS:+--flags "$FLAGS"} \
+                | awk '/^w[0-9]+-[0-9]+ /{print $1}')
+          left=0
+          for id in $ids; do [ -f "bench/out/progress/wave-$w/$id.json" ] || left=$((left + 1)); done
+          echo "left=$left" >> "$GITHUB_OUTPUT"
+          echo "$left of $(echo $ids | wc -w) items left in this shard"
       - name: "Cluster and demo (retried once: image pulls on a fresh runner can time out)"
+        if: steps.todo.outputs.left != '0'
         run: |
           mkdir -p bench/out/labels
           bash infra/scripts/up.sh "$ENV_NAME" 2>&1 | tee "bench/out/up-${{ matrix.shard }}.log" || {
@@ -86,6 +101,7 @@ jobs:
             bash infra/scripts/up.sh "$ENV_NAME" 2>&1 | tee -a "bench/out/up-${{ matrix.shard }}.log"
           }
       - name: Record shard ${{ matrix.shard }}
+        if: steps.todo.outputs.left != '0'
         timeout-minutes: 330  # backstop only; the budget below is what normally ends the step
         run: |
           mkdir -p bench/out/labels
