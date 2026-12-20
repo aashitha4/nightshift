@@ -132,6 +132,7 @@ jobs:
         if: always()
         timeout-minutes: 5
         run: |
+          set +e  # best effort: a skipped record step leaves no logs to tail, and that is not a failure
           mkdir -p bench/out
           # the step summary survives even when GitHub loses a failed job's log
           {

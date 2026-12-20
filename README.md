@@ -4,9 +4,9 @@
 can check, proposes a fix that a policy engine and a human must approve, and verifies that the system recovered.
 The model behind it is trained with reinforcement learning on incidents NightShift records itself.
 
-> Status: **week 2 of 12**: week 1 (target system, chaos orchestrator) passed live on GitHub Actions; the
-> NightShift-Bench recorder records complete bundles live (metrics, traces, logs, no export errors, no leaks).
-> Test waves and findings: [docs/WEEK2.md](docs/WEEK2.md).
+> Status: **week 2 of 12**: week 1 (target system, chaos orchestrator) passed live on GitHub Actions; wave 1
+> of NightShift-Bench is recorded (20 items, 14 with an alert, 26 bundles, no export errors, no leaks), across
+> three runs that also proved the recorder resumes after a killed job. Findings: [docs/WEEK2.md](docs/WEEK2.md).
 > Full specification and build guide: [docs/NightShift_Project_Spec.pdf](docs/NightShift_Project_Spec.pdf) (v3).
 
 ## What it will be
@@ -71,6 +71,11 @@ flagd. Week 1 makes those failures **controllable and recorded**:
 - At the end of each hold it records which services breach their SLOs (`impact`). A fault that ran but
   shows no impact on its root-cause or affected services ends `no_effect` (safe, but not a bench sample)
   and is retried once (`--retries`). Kafka consumers are measured on their consumer spans.
+- A container restart of the fault's services during the hold (a crash loop, an OOM kill) counts as impact:
+  span-metric SLOs can lag a crash by minutes.
+- When recording, an episode that finds the SLOs red waits up to 15 minutes for them to clear instead of
+  stopping the run, recovery needs 3 clean checks in a row, and a restart is followed by a 2-minute pause
+  before recovery is checked (a restarted pod reports ready before it serves).
 
 ## What week 2 builds: the NightShift-Bench recorder
 
@@ -83,7 +88,7 @@ labels/w01-0007.json          # flag, variant, root-cause service, mechanism, ti
 
 | Piece | What it does | Where |
 |---|---|---|
-| Wave plan | Deterministic episode list per wave (fault, variant, hold), sharded across CI jobs | `nightshift/bench/plan.py` |
+| Wave plan | Deterministic episode list per wave (fault, variant, hold), sharded across CI jobs; frozen to `bench/plans/wave-NN.json` before recording, so catalog edits only reach new waves | `nightshift/bench/plan.py` |
 | Recorder | Clean baseline → inject → hold (health polled; first breach becomes the alert) → revert → recover → export | `nightshift/bench/recorder.py` |
 | Exporters | Prometheus range queries (15 s step), Jaeger spans (all errors + 10 % of OK, per phase), pod logs, k8s events, image digests | `nightshift/bench/exporters.py`, `metrics.yaml` |
 | Leakage guards | Flag names redacted everywhere; every metric, span, log line and image entry that mentions the flag provider dropped; labels stored apart | `nightshift/bench/bundle.py` |
@@ -92,13 +97,16 @@ labels/w01-0007.json          # flag, variant, root-cause service, mechanism, ti
 | CI | `record-bench` workflow: up to 20 parallel jobs, then a manifest + coverage index | `.github/workflows/record-bench.yml` |
 
 ```bash
-nightshift bench plan --wave 1 --size 160                    # what wave 1 will record
-nightshift bench record --wave 1 --size 160 --shard 0 --of 20 --out bench/out
+nightshift bench plan --wave 2 --size 160                    # what wave 2 will record
+nightshift bench plan --wave 2 --size 160 --freeze           # pin it (commit bench/plans/wave-02.json)
+nightshift bench record --wave 2 --size 160 --shard 0 --of 20 --out bench/out
 nightshift bench index --out bench/out                       # manifest.json + labels/coverage.json
 ```
 
 To publish to Hugging Face, add a repository secret `HF_TOKEN` (a write token) and a repository variable
-`NIGHTSHIFT_HF_REPO` (e.g. `your-name/nightshift-bench`). Without them, bundles are kept as workflow artifacts.
+`NIGHTSHIFT_HF_REPO` (e.g. `your-name/nightshift-bench`). Without them, bundles are kept as workflow artifacts;
+once the secret is there, the `push-bench` workflow uploads a wave that was recorded as artifacts only
+(`nightshift bench push` does the same from a local folder).
 
 ## Quickstart
 
@@ -136,7 +144,7 @@ See `infra/compose/nightshift.override.yaml`, then use `--env compose`.
 
 ## Week-1 acceptance checklist
 
-- [x] `pytest` green (80 tests, offline)
+- [x] `pytest` green (92 tests, offline)
 - [x] `nightshift chaos validate --env staging` matches the live flagd config
 - [x] `nightshift chaos health --env staging` is CLEAN after about 10 minutes of load; healthy values recorded in `docs/WEEK1.md`
 - [ ] Thresholds in `slo.yaml` tightened per service from the measured values

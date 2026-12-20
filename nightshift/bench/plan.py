@@ -62,7 +62,7 @@ def frozen_path(plans_dir: Path, wave: int) -> Path:
 def freeze(items: list[PlanItem], path: Path, **info: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     doc = {**info, "size": len(items), "items": [i.as_dict() for i in items]}
-    path.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+    path.write_bytes((json.dumps(doc, indent=1) + "\n").encode())   # LF on every OS: the file is committed
 
 
 def load_frozen(path: Path) -> list[PlanItem]:
