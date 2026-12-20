@@ -46,11 +46,14 @@ jobs:
         shard: ${{ fromJSON(needs.matrix.outputs.shards) }}
     env:
       ENV_NAME: staging
+      PYTHONUNBUFFERED: "1"  # the record log is complete up to the moment a job is stopped
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
       NIGHTSHIFT_HF_REPO: ${{ vars.NIGHTSHIFT_HF_REPO }}
       HOLD: ${{ inputs.hold }}
       FLAGS: ${{ inputs.flags }}
     steps:
+      - name: Note the job start (the record step's time budget counts from here)
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - name: Prepare runner (disk, kernel settings, pinned kubectl/Helm/k3d)
         run: sudo bash infra/ci/setup-runner.sh
@@ -83,22 +86,31 @@ jobs:
             bash infra/scripts/up.sh "$ENV_NAME" 2>&1 | tee -a "bench/out/up-${{ matrix.shard }}.log"
           }
       - name: Record shard ${{ matrix.shard }}
-        timeout-minutes: 320  # job limit is 345; leaves time for the debug and upload steps
+        timeout-minutes: 330  # backstop only; the budget below is what normally ends the step
         run: |
           mkdir -p bench/out/labels
+          # Whatever setup took, stop recording 20 minutes before the 345-minute job limit, so the debug and
+          # upload steps always run and finished episodes are kept (wave 1 lost two shards to the job limit).
+          budget=$(( 325 * 60 - ($(date +%s) - JOB_START) ))
+          deadline=$(( budget / 60 - 5 ))
+          want="${{ inputs.deadline_min }}"; want=${want%.*}
+          [ "$want" -lt "$deadline" ] && deadline=$want
+          echo "record budget: $((budget / 60)) min; no new episode after $deadline min"
           # own process group, so the kubectl port-forwards it starts are stopped with it
           setsid bash infra/scripts/port-forward.sh "$ENV_NAME" > bench/out/port-forward-${{ matrix.shard }}.log 2>&1 &
           PF=$!
           trap 'kill -- -$PF 2>/dev/null || true' EXIT
           for _ in $(seq 1 60); do curl -fs http://127.0.0.1:19090/-/ready >/dev/null 2>&1 && break; sleep 5; done
           nightshift chaos validate --env "$ENV_NAME"
-          nightshift bench record --env "$ENV_NAME" \
+          timeout -s INT -k 120 "$budget" nightshift bench record --env "$ENV_NAME" \
             --wave "${{ inputs.wave }}" --size "${{ inputs.size }}" \
             --shard "${{ matrix.shard }}" --of "${{ inputs.shards }}" \
-            --baseline-s "${{ inputs.baseline_s }}" --deadline-min "${{ inputs.deadline_min }}" \
+            --baseline-s "${{ inputs.baseline_s }}" --deadline-min "$deadline" \
             ${HOLD:+--hold "$HOLD"} ${FLAGS:+--flags "$FLAGS"} \
             --labels "bench/out/labels/ground_truth-shard-${{ matrix.shard }}.jsonl" \
-            --out bench/out 2>&1 | tee "bench/out/record-shard-${{ matrix.shard }}.log"
+            --out bench/out 2>&1 \
+            | while IFS= read -r line; do printf '%(%H:%M:%S)T %s\n' -1 "$line"; done \
+            | tee "bench/out/record-shard-${{ matrix.shard }}.log"
           exit "${PIPESTATUS[0]}"
       - name: Pods, events and log tail (for debugging)
         if: always()

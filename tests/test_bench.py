@@ -20,6 +20,7 @@ from nightshift.bench.plan import plan_wave, shard
 from nightshift.bench.recorder import Recorder, RecorderSettings, build_alert
 from nightshift.bench.sink import HubSink, LocalSink
 from nightshift.chaos.backends import BackendError
+from nightshift.chaos.flags import active_faults
 from nightshift.chaos.groundtruth import GroundTruthRecord
 
 T0 = datetime(2026, 12, 18, 6, 0, tzinfo=UTC)
@@ -301,6 +302,54 @@ def test_recorder_retries_no_effect_and_stops_at_deadline(rig, catalog, tmp_path
     assert first["final_status"] == "no_effect"
     assert [a["episode_id"] for a in first["attempts"]] == ["w01-0000", "w01-0000-r1"]
     assert summary["stopped"].startswith("deadline") and summary["left"] == ["w01-0001", "w01-0002"]
+
+
+def test_watchdog_reverts_a_stuck_episode_and_keeps_the_finished_ones(rig, catalog, tmp_path):
+    import time as real_time
+
+    items = plan_wave(catalog, 1, 3, hold_range_s=(60, 60), flags=["paymentFailure", "cartFailure", "adFailure"])
+    rec, jaeger = make_recorder(rig, catalog, tmp_path)
+    rec.episode_limit = lambda item: 0.5 if item is items[1] else None
+    fast_export = jaeger.export
+
+    def export(start, end):
+        if len(jaeger.windows) == 4:                    # the second item's hold export never comes back
+            for _ in range(200):
+                real_time.sleep(0.05)
+        return fast_export(start, end)
+
+    jaeger.export = export
+    started = real_time.monotonic()
+    summary = rec.record(items)
+    assert real_time.monotonic() - started < 5
+    assert summary["stopped"].startswith(f"{items[1].episode_id}: ran past")
+    assert [r["item"] for r in summary["recorded"]] == [items[0].episode_id]
+    assert summary["left"] == [items[1].episode_id, items[2].episode_id]
+    assert LocalSink(tmp_path).done(1) == {items[0].episode_id}  # the next run records the other two
+    stuck = rig.labels.read_all()[-1]
+    assert stuck.episode_id == items[1].episode_id and stuck.status == "aborted" and stuck.reverted_at
+    assert not active_faults(rig.store.config, catalog)
+
+
+def test_export_time_budgets_skip_the_rest_and_say_so(rig, catalog, tmp_path):
+    def handler(request):
+        if request.url.path.endswith("/services"):
+            return httpx.Response(200, json={"services": ["ad", "cart", "checkout"]})
+        return httpx.Response(200, json=otlp_body())
+
+    ticks = iter([0, 0, 400, 400])
+    exp = JaegerExporter("http://jaeger", client=httpx.Client(transport=httpx.MockTransport(handler)),
+                         budget_s=300, clock=lambda: next(ticks))
+    exp.api = ("/api/v3", "v3")
+    assert exp.export(T0, T0 + timedelta(minutes=5)) and exp.skipped == ["cart", "checkout"]
+
+    items = plan_wave(catalog, 1, 1, hold_range_s=(60, 60), flags=["paymentFailure"])
+    rec, jaeger = make_recorder(rig, catalog, tmp_path)
+    jaeger.skipped = ["cart"]
+    rec.record(items)
+    meta = json.loads((tmp_path / "episodes" / items[0].episode_id / "meta.json").read_text())
+    notes = [e for e in meta["export_errors"] if "time budget" in e]
+    assert [n.split(":")[0] for n in notes] == ["traces/baseline", "traces/hold", "traces/recovery"]
 
 
 def test_hub_sink_pushes_bundle_label_and_marker_to_separate_repos(tmp_path, catalog):

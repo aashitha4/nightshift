@@ -7,11 +7,15 @@ Traces are exported per phase (baseline, hold, recovery) because Jaeger keeps on
 
 from __future__ import annotations
 
+import _thread
 import hashlib
 import os
+import signal
 import subprocess
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -42,6 +46,10 @@ class RecorderSettings:
     warmup_timeout_s: float = 1800.0
     warmup_clean_checks: int = 3
     warmup_poll_s: float = 60.0
+    # Hard wall-clock limit per attempt: baseline + hold + this. Recovery waits and exports are bounded one by
+    # one, but a slow backend can stack them up; past the limit the episode is reverted and the shard stops, so
+    # the episodes already finished still get uploaded and the next run of the wave picks up the rest.
+    episode_margin_s: float = 2400.0
     extra_meta: dict[str, Any] = field(default_factory=dict)
 
 
@@ -54,6 +62,39 @@ def build_alert(rec: GroundTruthRecord) -> dict[str, Any] | None:
     return {"name": "SLOBreach", "fired_at": fired_at.isoformat(), "service": service,
             "signals": firing[service], "firing": {s: firing[s] for s in sorted(firing)},
             "summary": f"{service}: {'; '.join(firing[service])}"}
+
+
+class EpisodeTimeout(BaseException):  # noqa: N818 - reads like KeyboardInterrupt, which it stands in for
+    """One episode ran past its wall-clock limit. A BaseException, so the export guards (which catch
+    Exception) can't swallow it; the orchestrator's revert still runs on the way out."""
+
+
+@contextmanager
+def watchdog(seconds: float | None) -> Iterator[None]:
+    """Interrupt the main thread after `seconds`. On POSIX the signal also breaks a blocking system call."""
+    if not seconds or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    fired = threading.Event()
+
+    def fire() -> None:
+        fired.set()
+        if hasattr(signal, "pthread_kill"):
+            signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
+        else:
+            _thread.interrupt_main()
+
+    timer = threading.Timer(seconds, fire)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    except KeyboardInterrupt:
+        if fired.is_set():
+            raise EpisodeTimeout(f"ran past its {seconds:.0f}s limit") from None
+        raise
+    finally:
+        timer.cancel()
 
 
 def recorder_commit() -> str:
@@ -87,6 +128,12 @@ class Recorder:
             errors.append(f"{what}: {type(exc).__name__}: {exc}"[:500])
             self.log(f"  ! export {what} failed: {exc}")
             return default
+
+    def _note_skipped(self, errors: list[str], what: str, exporter: Any) -> None:
+        skipped = getattr(exporter, "skipped", None)
+        if skipped:
+            errors.append(f"{what}: time budget used up, skipped {len(skipped)}: {', '.join(skipped)}"[:500])
+            self.log(f"  ! {what}: time budget used up, skipped {len(skipped)}")
 
     def warm_up(self) -> bool:
         """Wait for a few clean health checks in a row before the first episode."""
@@ -134,10 +181,10 @@ class Recorder:
                 break
             try:
                 result = self.record_item(item)
-            except OrchestratorError as exc:
+            except (OrchestratorError, EpisodeTimeout) as exc:
                 summary["stopped"] = f"{item.episode_id}: {exc}"
                 summary["left"] = [i.episode_id for i in todo[n:]]
-                self.log(f"✗ stopping: {exc}")
+                self.log(f"✗ stopping: {item.episode_id} {exc}")
                 break
             summary["recorded"].append(result)
             if result["final_status"] not in SAFE_END:
@@ -146,13 +193,17 @@ class Recorder:
                 break
         return summary
 
+    def episode_limit(self, item: PlanItem) -> float | None:
+        return self.s.baseline_s + item.hold_s + self.s.episode_margin_s
+
     def record_item(self, item: PlanItem) -> dict[str, Any]:
         attempts = []
         for attempt in range(1 + max(0, self.s.retries)):
             episode_id = item.episode_id if attempt == 0 else f"{item.episode_id}-r{attempt}"
             if attempt:
                 self.log(f"  ↻ {item.episode_id}: no visible impact, retrying as {episode_id}")
-            rec, entry = self.record_episode(item, episode_id)
+            with watchdog(self.episode_limit(item)):
+                rec, entry = self.record_episode(item, episode_id)
             attempts.append({"episode_id": episode_id, "status": rec.status, "bytes": entry["bytes"]})
             if rec.status != "no_effect":
                 break
@@ -167,26 +218,26 @@ class Recorder:
         errors: list[str] = []
         spans: list[dict[str, Any]] = []
 
+        def traces(phase: str, t0: datetime, t1: datetime) -> None:
+            if self.jaeger:
+                spans.extend(self._safe(errors, f"traces/{phase}", lambda: self.jaeger.export(t0, t1), []))
+                self._note_skipped(errors, f"traces/{phase}", self.jaeger)
+
         def baseline(rec: GroundTruthRecord) -> None:
             rec.baseline_started_at = self.now()
             self.log(f"  ◌ {episode_id}: recording {self.s.baseline_s:.0f}s of clean baseline")
             self.sleep(self.s.baseline_s)
-            if self.jaeger:
-                spans.extend(self._safe(errors, "traces/baseline",
-                                        lambda: self.jaeger.export(rec.baseline_started_at, self.now()), []))
+            traces("baseline", rec.baseline_started_at, self.now())
 
         with self.orch.episode(fault, item.variant, episode_id=episode_id, before_inject=baseline) as rec:
             self.orch.hold(fault, rec, item.hold_s)
             hold_end = self.now()
-            if self.jaeger:
-                spans.extend(self._safe(errors, "traces/hold",
-                                        lambda: self.jaeger.export(rec.injected_at, hold_end), []))
+            traces("hold", rec.injected_at, hold_end)
         end = (rec.recovered_at or self.now()) + timedelta(seconds=self.s.recovery_margin_s)
         if rec.status in SAFE_END:
             self.sleep(self.s.recovery_margin_s)
         start = rec.baseline_started_at or rec.started_at
-        if self.jaeger:
-            spans.extend(self._safe(errors, "traces/recovery", lambda: self.jaeger.export(hold_end, end), []))
+        traces("recovery", hold_end, end)
         seen: set[str] = set()
         spans = [s for s in spans if not (s["span_id"] in seen or seen.add(s["span_id"]))]
 
@@ -196,6 +247,7 @@ class Recorder:
                                                         ([], {}, []))
             errors.extend(metric_errors)
         logs = self._safe(errors, "logs", lambda: self.k8s.logs(start, end), []) if self.k8s else []
+        self._note_skipped(errors, "logs", self.k8s)
         events = self._safe(errors, "events", lambda: self.k8s.events(start, end), []) if self.k8s else []
         digests = self._safe(errors, "image digests", self.k8s.image_digests, {}) if self.k8s else {}
         # Opaque change events: a change happened, not what it was (spec 6.3, 7.2). The ID is a hash of the

@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 import subprocess
+import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib import resources
@@ -20,6 +21,10 @@ import httpx
 import yaml
 
 from ..chaos.backends import BackendError
+
+# Per request: give up on a silent connection fast. Per export: a time budget, so a slow backend (an
+# overloaded runner, a flooded shop) costs part of a bundle, never hours of a shard.
+HTTP_TIMEOUT = httpx.Timeout(30.0, connect=5.0)
 
 Row = dict[str, Any]
 
@@ -46,7 +51,7 @@ class PrometheusExporter:
     def __init__(self, base_url: str, spec: MetricSpec | None = None, client: httpx.Client | None = None):
         self.base_url = base_url.rstrip("/")
         self.spec = spec or MetricSpec.load()
-        self.client = client or httpx.Client(timeout=60.0)
+        self.client = client or httpx.Client(timeout=HTTP_TIMEOUT)
 
     def _get(self, path: str, params: dict[str, Any]) -> Any:
         try:
@@ -176,9 +181,12 @@ class JaegerExporter:
     CANDIDATES = [("/jaeger/ui/api/v3", "v3"), ("/api/v3", "v3"), ("/jaeger/ui/api", "legacy"), ("/api", "legacy")]
 
     def __init__(self, base_url: str, client: httpx.Client | None = None, ok_rate: int = 10,
-                 limit_error: int = 200, limit_all: int = 300):
+                 limit_error: int = 200, limit_all: int = 300, budget_s: float = 300.0,
+                 clock: Any = time.monotonic):
         self.base_url = base_url.rstrip("/")
-        self.client = client or httpx.Client(timeout=60.0)
+        self.budget_s, self.clock = budget_s, clock
+        self.skipped: list[str] = []  # services the last export had no time left for
+        self.client = client or httpx.Client(timeout=HTTP_TIMEOUT)
         self.ok_rate, self.limit_error, self.limit_all = ok_rate, limit_error, limit_all
         self.api: tuple[str, str] | None = None
 
@@ -236,7 +244,12 @@ class JaegerExporter:
     def export(self, start: datetime, end: datetime) -> list[Row]:
         prefix, flavor = self.detect()
         seen: dict[str, Row] = {}
-        for service in self.services():
+        started, services = self.clock(), self.services()
+        self.skipped = []
+        for n, service in enumerate(services):
+            if self.clock() - started > self.budget_s:
+                self.skipped = services[n:]
+                break
             if flavor == "v3":  # no portable error filter in v3: ask for more traces, keep errors locally
                 batches = [self._v3(prefix, service, start, end, self.limit_all + self.limit_error)]
             else:
@@ -320,10 +333,13 @@ class K8sExporter:
     namespace: str
     context: str | None = None
     max_lines_per_container: int = 5000
+    budget_s: float = 300.0  # for all of logs(); containers not reached in time are listed in skipped
     # flagd logs name the flag that changed: that is the answer key, so it is never exported.
     skip_pods: tuple[str, ...] = ("flagd", "load-generator", "opensearch", "jaeger", "prometheus", "grafana",
                                   "otel-collector")
     run: Any = field(default=subprocess.run)
+    clock: Any = field(default=time.monotonic)
+    skipped: list[str] = field(default_factory=list)
 
     def _kubectl(self, *args: str) -> str:
         cmd = ["kubectl", *(["--context", self.context] if self.context else []), "-n", self.namespace, *args]
@@ -345,15 +361,19 @@ class K8sExporter:
     def logs(self, start: datetime, end: datetime) -> list[Row]:
         rows: list[Row] = []
         since = start.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        started, self.skipped = self.clock(), []
         for pod in self.pods():
             name = pod["metadata"]["name"]
             if name.startswith(self.skip_pods):
                 continue
             for c in pod["spec"]["containers"]:
+                if self.clock() - started > self.budget_s:
+                    self.skipped.append(f"{name}/{c['name']}")
+                    continue
                 try:
                     text = self._kubectl("logs", name, "-c", c["name"], "--timestamps",
                                          f"--since-time={since}", f"--tail={self.max_lines_per_container}")
-                except BackendError:
+                except (BackendError, subprocess.TimeoutExpired):
                     continue
                 for line in text.splitlines():
                     row = parse_log_line(name, c["name"], line)
