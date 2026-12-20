@@ -512,3 +512,17 @@ def test_wave_one_is_frozen_with_what_was_recorded():
     assert by_id["w01-0004"] == ("failedReadinessProbe", "on")
     assert by_id["w01-0014"] == ("recommendationCacheFailure", "on")
     assert by_id["w01-0019"] == ("adHighCpu", "on")
+
+
+def test_hub_repo_takes_the_owner_from_the_token_and_refuses_placeholders():
+    from nightshift.bench.sink import resolve_repo
+
+    class Api:
+        def whoami(self):
+            return {"name": "someone"}
+
+    assert resolve_repo("nightshift-bench", Api()) == "someone/nightshift-bench"
+    assert resolve_repo("org/nightshift-bench", Api()) == "org/nightshift-bench"
+    for bad in ("YOUR_HF_USERNAME/nightshift-bench", "<your-hf-username>/nightshift-bench", " "):
+        with pytest.raises(ValueError, match="placeholder"):
+            resolve_repo(bad, Api())

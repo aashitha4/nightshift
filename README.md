@@ -104,7 +104,7 @@ nightshift bench index --out bench/out                       # manifest.json + l
 ```
 
 To publish to Hugging Face, add a repository secret `HF_TOKEN` (a write token) and a repository variable
-`NIGHTSHIFT_HF_REPO` (e.g. `your-name/nightshift-bench`). Without them, bundles are kept as workflow artifacts;
+`NIGHTSHIFT_HF_REPO` (e.g. `nightshift-bench`; the account is taken from the token, or give `owner/name`). Without them, bundles are kept as workflow artifacts;
 once the secret is there, the `push-bench` workflow uploads a wave that was recorded as artifacts only
 (`nightshift bench push` does the same from a local folder).
 

@@ -38,6 +38,20 @@ class LocalSink:
         p.write_text(json.dumps(marker, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+_PLACEHOLDERS = ("your-hf-username", "your_hf_username", "your-name", "<", ">")
+
+
+def resolve_repo(repo: str, api: Any) -> str:
+    """`name` becomes `<token owner>/name`; `owner/name` is kept. Placeholders copied from the docs are refused."""
+    repo = repo.strip()
+    if not repo or any(p in repo.lower() for p in _PLACEHOLDERS):
+        raise ValueError(f"NIGHTSHIFT_HF_REPO is {repo!r}, which looks like a placeholder: set it to a dataset name "
+                         "such as nightshift-bench (your account is taken from HF_TOKEN) or owner/nightshift-bench")
+    if "/" in repo:
+        return repo
+    return f"{api.whoami()['name']}/{repo}"
+
+
 class HubSink(LocalSink):
     """Pushes each finished episode right away, so a job that dies keeps everything it finished."""
 
@@ -46,6 +60,7 @@ class HubSink(LocalSink):
         if api is None:
             from huggingface_hub import HfApi
             api = HfApi(token=token)
+        repo = resolve_repo(repo, api)
         self.api, self.repo, self.labels_repo = api, repo, f"{repo}-labels"
         # Created private; making the dataset public is a deliberate step for its owner.
         self.api.create_repo(self.repo, repo_type="dataset", private=True, exist_ok=True)
