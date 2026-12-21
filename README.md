@@ -4,9 +4,9 @@
 can check, proposes a fix that a policy engine and a human must approve, and verifies that the system recovered.
 The model behind it is trained with reinforcement learning on incidents NightShift records itself.
 
-> Status: **week 2 of 12**: week 1 (target system, chaos orchestrator) passed live on GitHub Actions; wave 1
-> of NightShift-Bench is recorded (20 items, 14 with an alert, 26 bundles, no export errors, no leaks), across
-> three runs that also proved the recorder resumes after a killed job. Findings: [docs/WEEK2.md](docs/WEEK2.md).
+> Status: **week 3 of 12**: weeks 1 and 2 passed live on GitHub Actions. Wave 1 of NightShift-Bench is recorded
+> and on a private Hugging Face dataset (20 items, 14 with an alert, 26 bundles, no export errors, no leaks),
+> across three runs that also proved the recorder resumes after a killed job. Findings: [docs/WEEK2.md](docs/WEEK2.md).
 > Full specification and build guide: [docs/NightShift_Project_Spec.pdf](docs/NightShift_Project_Spec.pdf) (v3).
 
 ## What it will be
@@ -31,8 +31,8 @@ interface** · **grade outcomes, not transcripts** · **escalation is a valid an
 | Week | Milestone |
 |---|---|
 | 1 | ✅ Fault catalog, chaos orchestrator, ground-truth log, CLI, tests, CI, live 5-fault run (5/5) · ⏳ per-fault signal checks |
-| 2 | 🔨 Recorder on GitHub Actions: episode bundles, resumable queue, Hugging Face push |
-| 3 | Replay backend, obs-mcp v0 (OAuth, tenants, signed evidence), deterministic analyzers |
+| 2 | ✅ Recorder on GitHub Actions: episode bundles, resumable queue, Hugging Face push; wave 1 (20 items, 26 bundles) on a private HF dataset |
+| 3 | 🔨 Replay backend, obs-mcp v0 (OAuth, tenants, signed evidence), deterministic analyzers |
 | 4 | **MVP**: agent v0 on base Qwen3-4B, tracing, rule and PageRank baselines, first results table on Pages |
 | 5 | Kubernetes-native faults + Chaos Mesh, 300 episodes, frozen splits, dataset v1.0 |
 | 6 | Judge, hypothesis tester, policy, approval, executor, resilience layer, nightly closed loop |
@@ -144,7 +144,7 @@ See `infra/compose/nightshift.override.yaml`, then use `--env compose`.
 
 ## Week-1 acceptance checklist
 
-- [x] `pytest` green (92 tests, offline)
+- [x] `pytest` green (94 tests, offline)
 - [x] `nightshift chaos validate --env staging` matches the live flagd config
 - [x] `nightshift chaos health --env staging` is CLEAN after about 10 minutes of load; healthy values recorded in `docs/WEEK1.md`
 - [ ] Thresholds in `slo.yaml` tightened per service from the measured values

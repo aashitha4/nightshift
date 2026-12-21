@@ -155,8 +155,14 @@ cluster to record nothing.
 every complete bundle (and its label, to the separate labels repo) in one commit per repo, so nothing recorded
 before the Hugging Face token existed is lost.
 
-## Still to do (week 2 is done when)
+## Week 2: done
 
-- 20 valid bundles on Hugging Face: needs the `HF_TOKEN` secret and `NIGHTSHIFT_HF_REPO` variable (README),
-  then one run of the `push-bench` workflow for wave 1.
-- Week 5 records the full waves (2 × 160 episodes).
+- **20 valid bundles on Hugging Face:** wave 1's 26 bundles, 20 progress markers and 26 labels were pushed by
+  [push-bench](https://github.com/aashitha4/nightshift/actions/runs/50770984627) and read back from the Hub
+  afterwards: bundles in a private dataset, labels in a separate private one.
+- **The recorder resumes after a killed job:** wave 1's second run restored the finished items of three shards
+  and recorded nothing for them; the third run recorded only the two items still missing.
+- Getting the token in took three tries (twice the clipboard held something other than the token when it
+  was saved), so push-bench now checks the secret's shape (prefix and length, never the value) before using it,
+  takes the dataset owner from the token, and refuses placeholder repo names.
+- Next: week 5 records the full waves (2 × 160 episodes), frozen first with `bench plan --freeze`.
