@@ -1,9 +1,9 @@
-# Week-1 acceptance run on a GitHub-hosted runner (4 CPU, 16 GB RAM for public repos).
+# Live chaos cycle on a GitHub-hosted runner (4 CPU, 16 GB RAM for public repos).
 # Creates a throwaway k3d cluster, installs the OpenTelemetry demo, waits for a clean baseline,
 # then injects and reverts 5 faults. Results, health snapshots and cluster diagnostics are uploaded
 # as an artifact whether the run passes or not. Start it from the Actions tab or with:
-#   gh workflow run live-week1.yml -f hold=180
-name: live-week1
+#   gh workflow run live-chaos.yml -f hold=180
+name: live-chaos
 
 on:
   workflow_dispatch:
@@ -12,18 +12,18 @@ on:
         description: "Seconds each fault stays on"
         default: "180"
       flags:
-        description: "Comma list of flag[:variant] (empty = the week-1 set of 5)"
+        description: "Comma list of flag[:variant] (empty = the default set of 5)"
         default: ""
 
 concurrency:
-  group: live-week1
+  group: live-chaos
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
-  week1:
+  chaos:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
@@ -40,13 +40,13 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Week-1 run (cluster, demo, baseline, 5-fault cycle)
-        run: bash infra/scripts/run-week1.sh "$ENV_NAME"
+      - name: Chaos run (cluster, demo, baseline, 5-fault cycle)
+        run: bash infra/scripts/run-chaos-cycle.sh "$ENV_NAME"
 
       - name: Collect cluster diagnostics
         if: always()
         run: |
-          D="runs/week1-${ENV_NAME}/diagnostics"; mkdir -p "$D"
+          D="runs/chaos-${ENV_NAME}/diagnostics"; mkdir -p "$D"
           CTX="k3d-nightshift-${ENV_NAME}"
           kubectl --context "$CTX" get nodes -o wide          >"$D/nodes.txt"  2>&1 || true
           kubectl --context "$CTX" top nodes                  >"$D/top-nodes.txt" 2>&1 || true
@@ -81,10 +81,10 @@ jobs:
       - name: Job summary
         if: always()
         run: |
-          O="runs/week1-${ENV_NAME}"
+          O="runs/chaos-${ENV_NAME}"
           {
-            echo "## NightShift week-1 live run"
-            echo "Hold: ${HOLD}s · flags: ${FLAGS:-week-1 default set}"
+            echo "## NightShift live chaos run"
+            echo "Hold: ${HOLD}s · flags: ${FLAGS:-default set}"
             for f in cycle.txt labels-summary.txt; do
               [ -f "$O/$f" ] && { echo "### $f"; echo '```'; cat "$O/$f"; echo '```'; }
             done
@@ -96,6 +96,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: week1-${{ env.ENV_NAME }}-${{ github.run_id }}
+          name: chaos-${{ env.ENV_NAME }}-${{ github.run_id }}
           path: runs/
           retention-days: 30

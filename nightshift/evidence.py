@@ -4,7 +4,7 @@ Every fact an analyzer returns is an Evidence. Its ID reads like `ev:metrics:che
 service, signal, and a short hash of the fact's content, so the same call on the same data gives the same ID
 (replay is deterministic) and two different facts never share one.
 
-obs-mcp signs each fact for the tenant it was served to (spec 6.4, 11). The judge accepts a cited ID only if it
+obs-mcp signs each fact for the tenant it was served to. The judge accepts a cited ID only if it
 was served, its signature checks out for that tenant, and re-running its query gives the same value; anything a
 model makes up, or copies from one tenant to another, fails the signature.
 """

@@ -1,4 +1,4 @@
-"""`nightshift` command line. Week 1: the `chaos` commands."""
+"""`nightshift` command line: `chaos` (fault injection), `bench` (recording) and `mcp` (obs-mcp)."""
 
 from __future__ import annotations
 
@@ -32,8 +32,8 @@ DEFAULT_ENVS = REPO_ROOT / "infra" / "envs.yaml"
 DEFAULT_LABELS = REPO_ROOT / "bench" / "labels" / "ground_truth.jsonl"
 DEFAULT_PLANS = REPO_ROOT / "bench" / "plans"
 
-# Week-1 acceptance set: five faults, five different mechanisms, all visible within a couple of minutes.
-WEEK1_CYCLE = [
+# Default cycle: five faults, five different mechanisms, all visible within a couple of minutes.
+DEFAULT_CYCLE = [
     "adFailure",                      # error injection
     "paymentFailure:50%",             # partial error injection
     "productCatalogLockContention",   # database lock contention
@@ -151,7 +151,7 @@ def cmd_revert(args: argparse.Namespace) -> int:
 
 def cmd_cycle(args: argparse.Namespace) -> int:
     orch = build(args)
-    raw = args.flags.split(",") if args.flags else WEEK1_CYCLE
+    raw = args.flags.split(",") if args.flags else DEFAULT_CYCLE
     specs = [parse_flag_spec(s, orch.catalog) for s in raw]
     print(f"cycle: {len(specs)} episodes, hold {args.hold:.0f}s each, env {args.env}, labels -> {args.labels}")
     result = orch.cycle(specs, hold_s=args.hold)
@@ -385,7 +385,7 @@ def make_parser() -> argparse.ArgumentParser:
     sp.set_defaults(fn=cmd_revert)
     sp = csub.add_parser("cycle", help="run recorded episodes: inject, hold, revert, wait for recovery")
     common(sp)
-    sp.add_argument("--flags", default=None, help="comma list of flag[:variant] (default: week-1 set of 5)")
+    sp.add_argument("--flags", default=None, help="comma list of flag[:variant] (default: 5, one per mechanism)")
     sp.add_argument("--hold", type=float, default=180.0, help="seconds each fault stays on")
     sp.add_argument("--retries", type=int, default=1, help="extra attempts for an episode with no visible impact")
     sp.set_defaults(fn=cmd_cycle)

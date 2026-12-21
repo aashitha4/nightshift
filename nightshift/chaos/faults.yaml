@@ -149,7 +149,7 @@ faults:
     affected_services: [cart, checkout, frontend]
     mechanism: datastore_oom
     bench_variants: ["on"]
-    notes: Check in week 1 whether maxmemory is restored when the flag goes off; if not, set revert_requires_restart.
+    notes: Check whether maxmemory is restored when the flag goes off; if not, set revert_requires_restart.
   webInteractionSlowdown:
     root_cause_service: frontend
     affected_services: [frontend]

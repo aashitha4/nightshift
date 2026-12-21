@@ -1,6 +1,6 @@
 # Generic on-call runbooks, one per service, written the way a team writes them before any incident: what the
 # service does, what it depends on, what usually goes wrong, and the safe first moves. They never name the
-# bench's fault catalog or say which symptom comes from which fault (spec 7.2); a test checks that.
+# bench's fault catalog or say which symptom comes from which fault; a test checks that.
 default:
   owns: "A service of the shop."
   checks:

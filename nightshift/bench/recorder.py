@@ -250,7 +250,7 @@ class Recorder:
         self._note_skipped(errors, "logs", self.k8s)
         events = self._safe(errors, "events", lambda: self.k8s.events(start, end), []) if self.k8s else []
         digests = self._safe(errors, "image digests", self.k8s.image_digests, {}) if self.k8s else {}
-        # Opaque change events: a change happened, not what it was (spec 6.3, 7.2). The ID is a hash of the
+        # Opaque change events: a change happened, not what it was. The ID is a hash of the
         # episode, so it can't be mapped back to a fault.
         change_id = "cfg-" + hashlib.sha1(f"nightshift:{episode_id}".encode()).hexdigest()[:8]
         for ts, what in ((rec.injected_at, "applied"), (rec.reverted_at, "rolled back")):

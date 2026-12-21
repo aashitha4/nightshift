@@ -2,19 +2,19 @@ import pytest
 
 from nightshift.chaos.flags import active_faults, config_hash, parse_flag_spec
 from nightshift.chaos.orchestrator import NotCleanError, OrchestratorError
-from nightshift.cli import WEEK1_CYCLE
+from nightshift.cli import DEFAULT_CYCLE
 
 
 def specs(catalog, names):
     return [parse_flag_spec(n, catalog) for n in names]
 
 
-def test_week1_cycle_injects_and_reverts_five_faults_back_to_clean(rig, catalog, demo_config):
+def test_default_cycle_injects_and_reverts_five_faults_back_to_clean(rig, catalog, demo_config):
     orch = rig.make()
-    result = orch.cycle(specs(catalog, WEEK1_CYCLE), hold_s=60)
+    result = orch.cycle(specs(catalog, DEFAULT_CYCLE), hold_s=60)
 
     assert result.ok, result.reason
-    assert [r.flag for r in result.records] == [s.split(":")[0] for s in WEEK1_CYCLE]
+    assert [r.flag for r in result.records] == [s.split(":")[0] for s in DEFAULT_CYCLE]
     assert all(r.status == "completed" for r in result.records)
     assert active_faults(rig.store.config, catalog) == {}
     assert config_hash(rig.store.config) == config_hash(demo_config)

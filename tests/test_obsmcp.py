@@ -1,4 +1,4 @@
-"""obs-mcp conformance: schema, scopes, tenants and evidence, over real Streamable HTTP (spec 6.4, week 3).
+"""obs-mcp conformance: schema, scopes, tenants and evidence, over real Streamable HTTP.
 
 One server runs for the module with three tenants: two replayed incidents (A: payment failing, B: cart failing,
 with its own service, trace ids, log words and config id) and a "staging" tenant that reads A's telemetry live.

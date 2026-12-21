@@ -3,7 +3,7 @@
 Both sources hand the tools the same normalised rows (the bundle schemas in nightshift.bench.bundle), after
 the same redaction and the same deterministic span sampling, so a tool call gives the same answer live and
 in replay. Replay freezes "now" at the alert: rows after it are never loaded, so an agent can't peek at the
-fault being reverted or the recovery (spec 6.3).
+fault being reverted or the recovery.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ def _between(rows: list[Row], key: str, start: float, end: float, scale: float =
 
 
 class BundleSource:
-    """One recorded episode, frozen at its alert. Never reads labels/ (spec 7.2)."""
+    """One recorded episode, frozen at its alert. Never reads labels/."""
 
     FILES = ("meta.json", "alert.json", "metrics.parquet", "traces.parquet", "logs.parquet", "events.jsonl")
 

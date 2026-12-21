@@ -10,11 +10,11 @@ fits one env with OpenSearch disabled, after deleting the preinstalled SDKs the 
 
 Workflows:
 
-- `live-week1.yml` (ready): the week-1 acceptance run (`infra/scripts/run-week1.sh staging`). Start it from the
-  Actions tab, or `gh workflow run live-week1.yml -f hold=180`. Health snapshots, the cycle log, the ground-truth
+- `live-chaos.yml`: a live chaos cycle (`infra/scripts/run-chaos-cycle.sh staging`). Start it from the
+  Actions tab, or `gh workflow run live-chaos.yml -f hold=180`. Health snapshots, the cycle log, the ground-truth
   labels and cluster diagnostics are uploaded as an artifact, pass or fail, and summarised on the run page.
-- `record-bench.yml` (planned): 20 parallel jobs recording NightShift-Bench episodes and pushing them to Hugging Face
-- `nightly-live.yml` (planned): one closed-loop episode per night against a live cluster
+- `record-bench.yml`: up to 20 parallel jobs recording NightShift-Bench episodes and pushing them to Hugging Face
+- `push-bench.yml`: uploads a wave that was recorded as workflow artifacts only
 
 ## Option 2: GitHub Codespaces (interactive debugging)
 
@@ -37,18 +37,18 @@ On a fresh Ubuntu 24.04 (x86_64) machine:
 ```bash
 sudo bash infra/scripts/bootstrap-vm.sh   # Docker + pinned, checksum-verified kubectl, Helm, k3d; sysctls
 # log out and back in (docker group), then:
-mkdir -p runs && tmux new -d -s week1 'bash infra/scripts/run-week1.sh staging 2>&1 | tee runs/week1.log'
-tail -f runs/week1.log
+mkdir -p runs && tmux new -d -s chaos 'bash infra/scripts/run-chaos-cycle.sh staging 2>&1 | tee runs/chaos.log'
+tail -f runs/chaos.log
 ```
 
 Over SSH, reach Grafana with a tunnel: `ssh -N -L 18080:127.0.0.1:18080 user@host`, then open
 http://127.0.0.1:18080/grafana.
 
-## What `run-week1.sh` does
+## What `run-chaos-cycle.sh` does
 
 1. Creates the cluster and installs the demo (`up.sh`).
 2. Sets up the Python env and runs the tests.
 3. Starts the port-forwards and validates the fault catalog against the live flagd config.
 4. Waits for three clean health checks in a row (up to about 30 minutes). If the baseline never turns clean, it stops
    and keeps the health readings in `runs/` so the thresholds in `slo.yaml` can be calibrated.
-5. Runs the 5-fault cycle and copies the ground-truth log to `runs/week1-<env>/`.
+5. Runs the 5-fault cycle and copies the ground-truth log to `runs/chaos-<env>/`.

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Week-1 acceptance run, end to end, on any Linux machine with 16 GB RAM. Over SSH, start it in tmux:
-#   tmux new -d -s week1 'bash infra/scripts/run-week1.sh staging 2>&1 | tee runs/week1.log'
+# Live chaos cycle, end to end, on any Linux machine with 16 GB RAM. Over SSH, start it in tmux:
+#   tmux new -d -s chaos 'bash infra/scripts/run-chaos-cycle.sh staging 2>&1 | tee runs/chaos.log'
 # Steps: cluster + demo -> port-forwards -> wait for a clean baseline -> health snapshots -> 5-fault cycle.
 set -euo pipefail
 
 ENV_NAME="${1:-staging}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-OUT="${ROOT}/runs/week1-${ENV_NAME}"
+OUT="${ROOT}/runs/chaos-${ENV_NAME}"
 mkdir -p "$OUT"
 cd "$ROOT"
 
@@ -51,7 +51,7 @@ if [[ $clean -lt 3 ]]; then
   exit 1
 fi
 
-echo "==> [5/5] week-1 cycle: 5 faults"
+echo "==> [5/5] chaos cycle: 5 faults"
 set +e
 $NS chaos cycle --env "$ENV_NAME" --hold "${HOLD:-180}" ${FLAGS:+--flags "$FLAGS"} | tee "$OUT/cycle.txt"
 code=${PIPESTATUS[0]}

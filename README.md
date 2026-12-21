@@ -4,82 +4,89 @@
 can check, proposes a fix that a policy engine and a human must approve, and verifies that the system recovered.
 The model behind it is trained with reinforcement learning on incidents NightShift records itself.
 
-> Status: **week 3 of 12 done**. Weeks 1 and 2 passed live on GitHub Actions, and wave 1 of NightShift-Bench is on
-> a private Hugging Face dataset (20 items, 14 with an alert, 26 bundles, no leaks). Week 3 serves those incidents
-> through obs-mcp, an OAuth-protected MCP server with per-tenant isolation and signed evidence. Its analyzers put
-> the true root cause in the top 3 anomalous services for 13 of the 14 incidents. Findings:
-> [docs/WEEK2.md](docs/WEEK2.md), [docs/WEEK3.md](docs/WEEK3.md).
-> Full specification and build guide: [docs/NightShift_Project_Spec.pdf](docs/NightShift_Project_Spec.pdf) (v3).
+Most incident-response demos grade an LLM on a story it was told. NightShift breaks a real microservice system on
+purpose, records everything the system emitted while it was broken, seals the answer away, and then grades the
+agent on whether it found the real cause, from evidence it can prove it was shown.
 
-## What it will be
+## How it works
 
-| Part | What it is |
-|---|---|
-| **Target system** | The [OpenTelemetry Astronomy Shop](https://opentelemetry.io/docs/demo/): ~20 services, Kafka, Valkey, Postgres, full Prometheus/Jaeger telemetry, on k3d |
-| **NightShift-Bench** | 300 labelled incidents recorded on throwaway Kubernetes clusters across 20 parallel GitHub Actions jobs, from flagd flags, Kubernetes-native faults and Chaos Mesh. Released on Hugging Face with a datasheet |
-| **obs-mcp** | Remote MCP server (Streamable HTTP, OAuth with audience and scope checks, tenant isolation) serving the same telemetry tools over live clusters and recorded episodes |
-| **Agent** | LangGraph investigation: triage, four parallel specialists, a code-based judge that verifies every cited fact, a hypothesis tester, an LLM-free policy engine, approval gate, executor and SLO check |
-| **Model** | A ~30B open teacher; rejection-sampling distillation into Qwen3-4B; then GRPO with rewards computed from the sealed ground-truth labels |
-| **Incident memory** | Hybrid retrieval over runbooks and postmortems (BM25 + dense + RRF + cross-encoder, contextual chunk headers), with its own retrieval eval |
-| **Evaluation** | 7 systems (incl. classic RCA baselines and a DSPy-optimized prompt baseline), 3 trials each, pass^k, CIs, paired tests, calibration, an unseen-fault-family split, a red-team suite and a resilience suite |
-| **Serving** | vLLM vs llama.cpp, FP16/AWQ/GGUF, speculative decoding, an "incident storm" load test |
-| **Showcase** | Incident Theater on GitHub Pages: replays of every run, plus the 1.7B model running live in the browser (WebLLM) |
+```
+ inject a fault ──► record the incident ──► replay it through obs-mcp ──► agent investigates ──► judge + policy
+ (chaos engine)     (bundle + sealed label)  (tools, signed evidence)     (cites evidence)       (grade vs label)
+```
+
+1. **Break it.** A chaos orchestrator turns failures on and off in the
+   [OpenTelemetry Astronomy Shop](https://opentelemetry.io/docs/demo/) (~20 services, Kafka, Valkey, Postgres,
+   full Prometheus/Jaeger telemetry) on a throwaway k3d cluster, and only counts a fault once the system itself is
+   serving it.
+2. **Record it.** Each incident becomes a **bundle** (metrics, traces, logs, Kubernetes events, service graph,
+   the alert) and a **sealed label** (what was broken, where, and how) that the agent never sees.
+3. **Serve it.** **obs-mcp**, an OAuth-protected MCP server, exposes the same tools over a live cluster or a
+   recorded incident. Deterministic analyzers turn raw telemetry into small facts with signed ids.
+4. **Investigate.** The agent calls tools, forms hypotheses, and writes a diagnosis that cites evidence ids.
+5. **Decide.** Code, not the model, verifies every citation, checks a proposed fix against policy, asks a human,
+   executes, and confirms the SLOs recovered. The label decides whether the diagnosis was right.
 
 Design rules: **LLM proposes, code decides** · **tools crunch numbers, LLMs reason** · **live and replay share one
 interface** · **grade outcomes, not transcripts** · **escalation is a valid answer**.
 
-## Roadmap
+## Components
 
-| Week | Milestone |
+| Part | What it is | State |
+|---|---|---|
+| **Chaos engine** | All 22 failure flags of the demo, mapped to ground truth (root-cause service, mechanism, intensities, revert rules); an orchestrator that injects, holds, reverts and waits for a clean baseline | ✅ built, tested live |
+| **NightShift-Bench** | Labelled incidents recorded on throwaway clusters across up to 20 parallel GitHub Actions jobs, published to a private Hugging Face dataset | ✅ recorder built; first wave recorded |
+| **obs-mcp** | Remote MCP server: Streamable HTTP, OAuth (audience, expiry, scopes), tenant isolation, signed evidence, the same tools over live clusters and recordings | ✅ built |
+| **Analyzers** | Robust z-scores on RED and saturation signals, change points, first-anomaly order on the call graph, log templates, trace error origins and slow operations | ✅ built |
+| **Agent** | LangGraph investigation: triage, parallel specialists (metrics, traces, logs, changes), a code-based judge that verifies every cited fact, a hypothesis tester, an LLM-free policy engine, approval gate, executor and SLO check | not built yet |
+| **Model** | An open teacher model; rejection-sampling distillation into Qwen3-4B; then GRPO with rewards computed from the sealed labels | not built yet |
+| **Incident memory** | Hybrid retrieval over runbooks and postmortems (BM25 + dense + RRF + cross-encoder), with its own retrieval eval | not built yet |
+| **Evaluation** | Several systems (classic RCA baselines, a DSPy-optimized prompt baseline, the trained model), repeated trials, pass^k, confidence intervals, calibration, an unseen-fault-family split, red-team and resilience suites | not built yet |
+| **Serving** | vLLM vs llama.cpp, FP16/AWQ/GGUF, speculative decoding, an "incident storm" load test | not built yet |
+| **Showcase** | Incident Theater on GitHub Pages: replays of every run, plus a small model running in the browser (WebLLM) | not built yet |
+
+## Results so far
+
+| What | Result |
 |---|---|
-| 1 | ✅ Fault catalog, chaos orchestrator, ground-truth log, CLI, tests, CI, live 5-fault run (5/5) · ⏳ per-fault signal checks |
-| 2 | ✅ Recorder on GitHub Actions: episode bundles, resumable queue, Hugging Face push; wave 1 (20 items, 26 bundles) on a private HF dataset |
-| 3 | ✅ Replay backend, obs-mcp v0 (OAuth, tenants, signed evidence), deterministic analyzers; live = replay and zero cross-tenant rows, tested over HTTP |
-| 4 | **MVP**: agent v0 on base Qwen3-4B, tracing, rule and PageRank baselines, first results table on Pages |
-| 5 | Kubernetes-native faults + Chaos Mesh, 300 episodes, frozen splits, dataset v1.0 |
-| 6 | Judge, hypothesis tester, policy, approval, executor, resilience layer, nightly closed loop |
-| 7 | Incident memory RAG and its retrieval eval |
-| 8 | DSPy baseline, teacher generation, rejection sampling, SFT |
-| 9 | GRPO with verifiable rewards and reward-hacking checks |
-| 10 | Full evaluation, judge calibration, red-team suite |
-| 11 | Serving study, quantized releases, WebLLM build |
-| 12 | Incident Theater, write-up, video, upstream PRs |
+| Live chaos cycle on a GitHub Actions runner (5 faults, 5 mechanisms) | **5/5** injected, seen, reverted and back to a clean baseline; impact visible for 5/5 ([run](https://github.com/aashitha4/nightshift/actions/runs/50247754294)) |
+| First bench wave | 20 planned incidents, **26 bundles**, 14 that raised an alert, 6 honestly filed as `no_effect`; 0 export errors; recording resumed cleanly after a killed job |
+| Leakage | **0** fault names or traces of the injection mechanism in any bundle or any tool output |
+| Analyzers on the 14 real incidents (replayed at the moment of the alert) | true root cause is the most anomalous service in **7/14** and in the top 3 in **13/14**; 116 citable facts |
+| obs-mcp conformance (CI, real HTTP) | the same 17 tool calls give identical answers live and replayed; a tenant probing another tenant's services through every tool gets **zero rows** |
 
-## What week 1 builds
+## Fault injection
 
 NightShift is graded against a real system (demo 3.2.0, Helm chart 0.43.1), which ships 22 failure flags served by
-flagd. Week 1 makes those failures **controllable and recorded**:
+flagd.
 
 | Piece | What it does | Where |
 |---|---|---|
 | Fault catalog | All 22 demo flags mapped to ground truth: root-cause service, mechanism, bench intensities, revert rules | `nightshift/chaos/faults.yaml` |
-| Flag editing | Pure functions over the flagd document, including the one targeting-rule flag (`productCatalogFailure`) | `nightshift/chaos/flags.py` |
-| Backends | Flag file on disk (Compose) or inside the flagd pod (k3d, via the flagd-ui sidecar); flagd OFREP check; restarts | `nightshift/chaos/backends.py` |
-| Baseline health | Per-service error ratio and p95 from the same span metrics the demo's Grafana uses | `nightshift/chaos/health.py`, `slo.yaml` |
+| Flag editing | Pure functions over the flagd document, including the one targeting-rule flag | `nightshift/chaos/flags.py` |
+| Backends | Flag file on disk (Compose) or inside the flagd pod (k3d); flagd OFREP check; restarts; pod restart counts | `nightshift/chaos/backends.py` |
+| Baseline health | Per-service error ratio and p95 from the same span metrics the demo's Grafana uses, plus optional CPU limits | `nightshift/chaos/health.py`, `slo.yaml` |
 | Orchestrator | Preflight → inject → confirm flagd serves it → hold → revert → restart if needed → wait until clean | `nightshift/chaos/orchestrator.py` |
-| Ground truth | Append-only answer key for NightShift-Bench (the agent never reads it) | `bench/labels/ground_truth.jsonl` |
-| Infra | One k3d cluster per env, Helm install, port-forwards; optional Compose override | `infra/` |
+| Ground truth | Append-only answer key (the agent never reads it) | `bench/labels/ground_truth.jsonl` |
 
-### Rules the orchestrator enforces (each one has a test)
+Rules the orchestrator enforces (each one has a test):
 
 - It won't start an episode unless no fault is active **and** baseline SLOs are green.
 - A change only counts once **flagd itself** serves the new variant (OFREP), not when the file was written.
 - Revert always runs, including on Ctrl-C or an exception during the hold.
 - Faults whose damage outlives the flag (memory leaks) restart the service on revert.
-- An episode is `completed` only when the shop is healthy again. Otherwise the cycle stops, because every
-  later recording would be contaminated.
-- Injecting a fault that is already active is a no-op. Multi-fault needs `--allow-multi`.
-- Every episode, failed ones included, is written to the ground-truth log.
-- At the end of each hold it records which services breach their SLOs (`impact`). A fault that ran but
-  shows no impact on its root-cause or affected services ends `no_effect` (safe, but not a bench sample)
-  and is retried once (`--retries`). Kafka consumers are measured on their consumer spans.
+- An episode is `completed` only when the shop is healthy again; otherwise the cycle stops, because every later
+  recording would be contaminated.
+- At the end of each hold it records which services breach their SLOs. A fault that ran but shows no impact on
+  its root-cause or affected services ends `no_effect` (safe, but not a bench sample) and is retried once. Kafka
+  consumers are measured on their consumer spans.
 - A container restart of the fault's services during the hold (a crash loop, an OOM kill) counts as impact:
   span-metric SLOs can lag a crash by minutes.
-- When recording, an episode that finds the SLOs red waits up to 15 minutes for them to clear instead of
-  stopping the run, recovery needs 3 clean checks in a row, and a restart is followed by a 2-minute pause
-  before recovery is checked (a restarted pod reports ready before it serves).
+- When recording, an episode that finds the SLOs red waits up to 15 minutes for them to clear, recovery needs 3
+  clean checks in a row, and a restart is followed by a 2-minute pause (a restarted pod reports ready before it
+  serves).
 
-## What week 2 builds: the NightShift-Bench recorder
+## NightShift-Bench: recording incidents
 
 Each episode becomes a **bundle** the agent can investigate, plus a **sealed label** it never sees:
 
@@ -90,30 +97,29 @@ labels/w01-0007.json          # flag, variant, root-cause service, mechanism, ti
 
 | Piece | What it does | Where |
 |---|---|---|
-| Wave plan | Deterministic episode list per wave (fault, variant, hold), sharded across CI jobs; frozen to `bench/plans/wave-NN.json` before recording, so catalog edits only reach new waves | `nightshift/bench/plan.py` |
+| Wave plan | Deterministic episode list per wave (fault, variant, hold), sharded across CI jobs and frozen to `bench/plans/wave-NN.json` before recording, so catalog edits only reach new waves | `nightshift/bench/plan.py` |
 | Recorder | Clean baseline → inject → hold (health polled; first breach becomes the alert) → revert → recover → export | `nightshift/bench/recorder.py` |
-| Exporters | Prometheus range queries (15 s step), Jaeger spans (all errors, all spans ≥ 1 s from wave 2, 10 % of other OK spans, per phase), pod logs, k8s events, image digests | `nightshift/bench/exporters.py`, `metrics.yaml` |
-| Leakage guards | Flag names redacted everywhere; every metric, span, log line and image entry that mentions the flag provider dropped; labels stored apart | `nightshift/bench/bundle.py` |
+| Exporters | Prometheus range queries (15 s step), Jaeger spans (all errors, all spans of 1 s or more, 10 % of other OK spans), pod logs, Kubernetes events, image digests | `nightshift/bench/exporters.py`, `metrics.yaml` |
+| Leakage guards | Flag names redacted everywhere; every metric, span, log line and image entry that mentions the flag provider dropped; change events opaque (`cfg-1a2b3c4d applied`); labels stored apart | `nightshift/bench/bundle.py` |
 | Resumable queue | Finished items are marked done; re-running a wave records only what's missing; deadline-aware | `nightshift/bench/sink.py` |
-| Publishing | Each episode is pushed to a private Hugging Face dataset as soon as it's written (labels to a separate private repo) | `HubSink` |
-| CI | `record-bench` workflow: up to 20 parallel jobs, then a manifest + coverage index | `.github/workflows/record-bench.yml` |
+| Publishing | Each episode is pushed to a private Hugging Face dataset as soon as it's written (labels to a separate private repo), then read back and checked | `HubSink` |
+| CI | `record-bench` workflow: up to 20 parallel jobs, then a manifest and coverage index | `.github/workflows/record-bench.yml` |
 
 ```bash
-nightshift bench plan --wave 2 --size 160                    # what wave 2 will record
-nightshift bench plan --wave 2 --size 160 --freeze           # pin it (commit bench/plans/wave-02.json)
+nightshift bench plan --wave 2 --size 160 --freeze           # pin the wave (commit bench/plans/wave-02.json)
 nightshift bench record --wave 2 --size 160 --shard 0 --of 20 --out bench/out
 nightshift bench index --out bench/out                       # manifest.json + labels/coverage.json
 ```
 
 To publish to Hugging Face, add a repository secret `HF_TOKEN` (a write token) and a repository variable
-`NIGHTSHIFT_HF_REPO` (e.g. `nightshift-bench`; the account is taken from the token, or give `owner/name`). Without them, bundles are kept as workflow artifacts;
-once the secret is there, the `push-bench` workflow uploads a wave that was recorded as artifacts only
-(`nightshift bench push` does the same from a local folder).
+`NIGHTSHIFT_HF_REPO` (e.g. `nightshift-bench`; the account is taken from the token, or give `owner/name`).
+Without them, bundles are kept as workflow artifacts, and the `push-bench` workflow (or `nightshift bench push`)
+uploads them later.
 
-## What week 3 builds: replay, analyzers and obs-mcp
+## obs-mcp and the analyzers
 
-The agent never sees raw telemetry dumps. It calls tools, and the analysis tools return small **evidence**
-facts. Each fact has an id it can cite, the query that produced it, and a signature bound to its tenant:
+The agent never sees raw telemetry dumps. It calls tools, and the analysis tools return small **evidence** facts.
+Each has an id it can cite, the query that produced it, and a signature bound to the tenant it was served to:
 
 ```json
 {"id": "ev:metrics:checkout:errors:0ca493", "kind": "metrics", "service": "checkout", "signal": "errors",
@@ -125,11 +131,20 @@ facts. Each fact has an id it can cite, the query that produced it, and a signat
 
 | Piece | What it does | Where |
 |---|---|---|
-| Replay backend | A bundle frozen at its alert, or the live cluster, behind one interface | `nightshift/replay/source.py` |
-| Tools | 11 read tools (templated metrics only, bounded windows) + `propose_action` / `execute_action` behind their own scopes | `nightshift/replay/tools.py` |
-| Analyzers | Robust z-scores on RED and saturation signals, change points, first-anomaly order on the call graph, log templates, trace error origins and slow operations | `nightshift/analyzers/` |
-| Evidence | `ev:` ids, HMAC signatures per tenant, a per-tenant ledger for the judge | `nightshift/evidence.py` |
-| obs-mcp | Streamable HTTP (MCP Python SDK), a local OAuth issuer (RS256 JWTs), checks on audience, expiry, scopes and tenant, protected-resource metadata, and a tenant taken only from the token | `nightshift/obsmcp/` |
+| Replay backend | A bundle frozen at its alert (it never reads `labels/`), or the live cluster through the same exporters and redactor, behind one interface | `nightshift/replay/source.py` |
+| Read tools | `get_alert`, `list_metrics`, `query_metric` (named metrics only, no free PromQL), `search_logs`, `error_traces`, `service_graph`, `recent_changes`, `top_anomalies`, `trace_critical_path`, `log_patterns`, `get_runbook` | `nightshift/replay/tools.py` |
+| Write tools | `propose_action` (must cite evidence served to the same tenant) and `execute_action`, each behind its own scope | `nightshift/obsmcp/server.py` |
+| RED analyzer | Per-service request rate, error ratio, p95, CPU, memory, GC time, consumer lag and restarts: robust z against a baseline that ends before the incident, a practical-size test, and a least-squares change point for the onset | `nightshift/analyzers/red.py` |
+| First-anomaly order | Anomalous services in onset order, and those with no anomalous callee (where a chain of symptoms bottoms out) | `nightshift/analyzers/red.py` |
+| Log templates | Masks ids, numbers, addresses and durations; flags WARN+ templates that are new or 5× more frequent | `nightshift/analyzers/logs.py` |
+| Traces | Where error chains start (traffic sources excluded), and which operations got slower, split into time inside and outside the callee | `nightshift/analyzers/traces.py` |
+| Runbooks | Generic per-service runbooks; a test checks they never name a fault | `nightshift/replay/runbooks.yaml` |
+| Evidence | `ev:` ids, HMAC-SHA256 signatures per tenant, a per-tenant ledger for the judge | `nightshift/evidence.py` |
+| Auth | A local OAuth client-credentials issuer (RS256 JWTs, RFC 8414 metadata, JWKS); the server checks signature, issuer, audience, expiry and tenant and publishes protected-resource metadata | `nightshift/obsmcp/tokens.py` |
+
+Security model: the tenant comes only from the token (no tool takes one); scopes `obs:read`, `obs:propose` and
+`obs:execute` gate the tools, and a token without a scope does not even see the tools behind it. A conformance
+suite runs in CI over real HTTP: schema, scope, token and cross-tenant tests, and live-vs-replay equality.
 
 ```bash
 nightshift mcp triage w01-0012 --bundles bench/out    # the evidence for one recorded incident, no server
@@ -137,9 +152,34 @@ nightshift mcp clients                                # a client + secret for th
 nightshift mcp serve --bundles bench/out              # http://127.0.0.1:8765/mcp, one tenant per episode
 ```
 
+## Engineering notes
+
+Things the live runs taught, each now handled in code and covered by a test:
+
+- **"Injected" is not "in effect".** Writing the flag file proves nothing; the orchestrator waits until flagd
+  serves the new variant. Even then, one service (ad) cached flags and missed a change when flagd's event stream
+  dropped, so every episode also measures impact and is filed `no_effect` if nothing moved.
+- **Some faults are invisible at demo traffic, and the bench says so.** A 10 % failure on a call that is 9 % of
+  traffic produced one error in four minutes; that variant was dropped. CPU burn showed only as CPU, so the health
+  check gained per-service CPU limits.
+- **Redacting names is not enough to stop leakage.** The injection mechanism leaked through side effects: flagd's
+  own request rate, reconnect log lines, span attributes, image digests. Everything that mentions the flag
+  provider is dropped, and change events say that something changed, not what.
+- **A pod with no readiness probe is "ready" the moment it starts.** Recovery after restarts looked instant; a
+  settle pause and N consecutive clean checks fixed it, and cart got the readiness probe the chart lacks.
+- **At the moment of an alert, the incident is one or two data points old.** The alert fires at the first breach
+  of a 5-minute window, so the analyzers compare the last two points against a baseline that ends 6 minutes
+  earlier; a 2.5-minute incident window averaged the signal away.
+- **Sampling can hide the cause.** Keeping 1 in 10 OK spans lost every slow international-shipping call; the
+  recorder now keeps every span of 1 s or more.
+- **Evidence ids are content hashes, signatures are per tenant.** Two incidents with the same fact share an id,
+  but a fact copied from one tenant to another fails the signature check.
+- **A lost CI job must still leave evidence.** Step timeouts, process-group cleanup and a log tail in the job
+  summary, because twice GitHub kept no job log at all.
+
 ## Quickstart
 
-### Offline (no cluster): tests
+### Offline (no cluster)
 
 ```bash
 uv venv .venv && uv pip install --python .venv -e ".[dev]"   # or: python -m venv .venv && pip install -e ".[dev]"
@@ -149,37 +189,28 @@ nightshift chaos list          # the fault catalog
 
 ### Live (k3d)
 
-Needs Docker, [k3d](https://k3d.io), kubectl and Helm, and about **16 GB RAM** for one env (the demo itself asks
-for about 6 GB). Where to run it: a GitHub Actions runner, a 4-core Codespace, or any Linux machine. See
-[docs/LIVE.md](docs/LIVE.md). All scripts are bash (Linux, macOS, WSL2).
+Needs Docker, [k3d](https://k3d.io), kubectl and Helm, and about **16 GB RAM** for one env. Where to run it: a
+GitHub Actions runner, a 4-core Codespace, or any Linux machine. See [docs/LIVE.md](docs/LIVE.md). All scripts
+are bash (Linux, macOS, WSL2).
 
 ```bash
 infra/scripts/up.sh staging              # k3d cluster nightshift-staging + demo in namespace otel-demo
-infra/scripts/port-forward.sh staging    # separate terminal: flagd 18016, Prometheus 19090, shop 18080
+infra/scripts/port-forward.sh staging    # separate terminal: flagd, Prometheus, Jaeger, the shop
 
 nightshift chaos health --env staging    # baseline: every user-path service should be "ok"
 nightshift chaos status --env staging    # active faults (expect none)
-nightshift chaos cycle  --env staging    # week-1 acceptance: 5 faults, inject -> hold 180 s -> revert -> recover
+nightshift chaos cycle  --env staging    # 5 faults: inject -> hold 180 s -> revert -> recover
 nightshift chaos labels                  # ground-truth summary
 ```
 
-Or all of it in one go: `bash infra/scripts/run-week1.sh staging`, or on GitHub with the **live-week1** workflow (Actions tab). Open `http://127.0.0.1:18080/grafana` while
-the cycle runs and watch each fault appear and clear.
+Or all of it in one go: `bash infra/scripts/run-chaos-cycle.sh staging`, or on GitHub with the **live-chaos**
+workflow (Actions tab). Open `http://127.0.0.1:18080/grafana` while the cycle runs and watch each fault appear
+and clear.
 
 ### Live (Docker Compose, lighter)
 
-No rollback, restart or scale actions and no `failedReadinessProbe`, but it runs on smaller machines.
-See `infra/compose/nightshift.override.yaml`, then use `--env compose`.
-
-## Week-1 acceptance checklist
-
-- [x] `pytest` green (128 tests, offline)
-- [x] `nightshift chaos validate --env staging` matches the live flagd config
-- [x] `nightshift chaos health --env staging` is CLEAN after about 10 minutes of load; healthy values recorded in `docs/WEEK1.md`
-- [ ] Thresholds in `slo.yaml` tightened per service from the measured values
-- [x] `nightshift chaos cycle --env staging` → **5/5 episodes completed** and back to a clean baseline (live-week1 workflow, 18 Dec 2026)
-- [ ] Each fault seen in Grafana or Jaeger (screenshot per fault in `docs/WEEK1.md`); run 3's impact check saw 5/5
-- [ ] Check whether `valkeyMemoryPressure` recovers without a restart; update `faults.yaml`
+No rollback, restart or scale actions and no readiness-probe fault, but it runs on smaller machines. See
+`infra/compose/nightshift.override.yaml`, then use `--env compose`.
 
 ## Layout
 
@@ -188,9 +219,10 @@ infra/          envs.yaml, k3d cluster template, Helm overrides, up/down/port-fo
 nightshift/     chaos/ (catalog, flags, backends, health, orchestrator, ground truth), cli.py
 nightshift/     bench/ (wave plan, recorder, exporters, bundle writer, sinks, index)
 nightshift/     replay/ (sources, tools, runbooks), analyzers/ (RED, logs, traces), obsmcp/ (issuer, server), evidence.py
+bench/plans/    frozen wave plans
 bench/labels/   ground truth (gitignored; the answer key)
-docs/           specification PDF, LIVE.md, WEEK1.md, WEEK2.md, WEEK3.md
-tests/          offline tests with fakes for flagd, Prometheus, the clock; pinned demo flag fixture
+docs/           LIVE.md (where and how to run live)
+tests/          offline tests with fakes for flagd, Prometheus, Jaeger, Kubernetes and the clock; obs-mcp over real HTTP
 ```
 
 ## Versions

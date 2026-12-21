@@ -1,4 +1,4 @@
-# Where each NightShift environment lives. These become the two MCP tenants in week 6.
+# Where each NightShift environment lives. Each one is also an obs-mcp tenant.
 #
 # Each Kubernetes env is its own k3d cluster: the demo chart (0.43.x) pins cluster-wide names such as
 # `prometheus`, `otel-collector` and `grafana`, so two releases in one cluster would collide.

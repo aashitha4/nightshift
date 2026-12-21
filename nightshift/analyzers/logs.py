@@ -1,6 +1,6 @@
 """Log templates: mask the variable parts of each line, then compare how often each template appears.
 
-A Drain-style template (spec 6.5) without the dependency: ids, numbers, addresses, durations and quoted values
+A Drain-style template without the dependency: ids, numbers, addresses, durations and quoted values
 are masked, so "failed to charge card 4f2a…: timeout after 503ms" and its siblings count as one template. A
 template that is new in the incident window, or much more frequent than in the baseline, at WARN or above,
 becomes a fact.

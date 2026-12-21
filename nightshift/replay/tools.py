@@ -6,7 +6,7 @@ results, so the same call on the same data always gives byte-identical output.
 
 Two kinds of tool: the raw ones (query_metric, search_logs, error_traces, service_graph) are for looking around;
 the analysis ones (top_anomalies, trace_critical_path, log_patterns, recent_changes, get_runbook) return
-Evidence, facts with an `ev:` ID that a report can cite. Only cited evidence counts in grading (spec 6.4).
+Evidence, facts with an `ev:` ID that a report can cite. Only cited evidence counts in grading.
 """
 
 from __future__ import annotations

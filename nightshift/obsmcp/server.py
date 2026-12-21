@@ -1,4 +1,4 @@
-"""obs-mcp: the observability tools as an MCP server over Streamable HTTP, behind OAuth (spec 6.4).
+"""obs-mcp: the observability tools as an MCP server over Streamable HTTP, behind OAuth.
 
 * Every request carries a bearer token from the issuer; signature, issuer, audience, expiry and tenant are
   checked before any tool runs. The tenant comes only from the token: no tool takes one as an argument.

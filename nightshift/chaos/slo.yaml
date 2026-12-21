@@ -1,8 +1,8 @@
 # Clean-baseline SLOs. An episode starts only when these hold, and ends only when they hold again.
 #
-# The thresholds are starting guesses. Week-1 task: run the shop with no faults for 30 minutes, run
+# The thresholds are starting guesses. To calibrate: run the shop with no faults for 30 minutes, run
 # `nightshift chaos health` a few times, and set each threshold to roughly 2x the healthy value you see.
-# Commit the numbers you measured in docs/WEEK1.md.
+# Commit the numbers you measured with the thresholds.
 
 window: 5m
 

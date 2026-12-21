@@ -2,7 +2,7 @@
 
 Tokens are RS256 JWTs (joserfc, the JOSE library from the Authlib project; Authlib's own `authlib.jose` is
 deprecated in its favour). Each token names one tenant, its scopes, its audience (the obs-mcp resource URL) and
-an expiry. The tenant comes only from here: no tool takes a tenant argument (spec 6.4).
+an expiry. The tenant comes only from here: no tool takes a tenant argument.
 """
 
 from __future__ import annotations
