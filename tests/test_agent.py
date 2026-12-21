@@ -60,7 +60,7 @@ SCRIPTED = {
                              "probe": follow_tools(m)[0]},
     "verdict": lambda m: {"reasoning": "errors start here", "service": follow_tools(m)[0],
                           "mechanism": "error_injection", "evidence_ids": follow_tools(m)[1][:3], "confidence": 80,
-                          "escalate": False},
+                          "decision": "root_cause"},
 }
 
 
@@ -107,12 +107,20 @@ def test_model_failure_falls_back_to_pagerank_and_says_so(bench):
 
 def test_judge_drops_citations_the_run_was_never_served(bench):
     scripted = dict(SCRIPTED, verdict=lambda m: {
-        "reasoning": "x", "service": "payment", "mechanism": "error_injection", "confidence": 90, "escalate": False,
-        "evidence_ids": ["ev:metrics:payment:errors:ffffff", follow_tools(m)[1][0]]})
+        "reasoning": "x", "service": "payment", "mechanism": "error_injection", "confidence": 90,
+        "decision": "root_cause", "evidence_ids": ["ev:metrics:payment:errors:ffffff", follow_tools(m)[1][0]]})
     out = investigate(Run(tools=box(bench), model=ScriptedModel(scripted), tracer=RunTracer()))
     assert out["check"]["cited"] == 2 and out["check"]["verified"] == 1
     assert out["check"]["dropped"] == ["ev:metrics:payment:errors:ffffff"]
     assert len(out["verdict"]["evidence_ids"]) == 1
+
+
+def test_only_an_explicit_escalate_decision_hands_over_to_a_human(bench):
+    scripted = dict(SCRIPTED, verdict=lambda m: {**SCRIPTED["verdict"](m), "decision": "escalate"})
+    out = investigate(Run(tools=box(bench), model=ScriptedModel(scripted), tracer=RunTracer()))
+    assert out["verdict"]["escalate"] and out["verdict"]["service"] == "payment"
+    prompt = out["llm_calls"][-1]["prompt"]
+    assert '"root_cause" when the facts point to one service' in prompt
 
 
 def test_budgets_are_enforced(bench):

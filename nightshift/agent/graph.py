@@ -286,29 +286,32 @@ def diagnose(run: Run, state: State) -> dict[str, Any]:
     ids = [e["id"] for e in facts + books]
     services = _service_enum(state)
     schema = {"type": "object", "additionalProperties": False,
-              "required": ["reasoning", "service", "mechanism", "evidence_ids", "confidence", "escalate"],
+              "required": ["reasoning", "service", "mechanism", "evidence_ids", "confidence", "decision"],
               "properties": {"reasoning": {"type": "string", "maxLength": 600},
                              "service": {"type": "string", "enum": services},
                              "mechanism": {"type": "string", "enum": list(MECHANISMS)},
                              "evidence_ids": {"type": "array", "minItems": 1, "maxItems": 6,
                                               "items": {"type": "string", "enum": ids}},
                              "confidence": {"type": "integer", "minimum": 0, "maximum": 100},
-                             "escalate": {"type": "boolean"}}}
+                             "decision": {"type": "string", "enum": ["root_cause", "escalate"]}}}
     hyp_text = "\n".join(f"- {h['service']} / {h['mechanism']}: {h['reasoning']} {h['evidence_ids']}" for h in hyps)
     book_text = "\n".join(f"[{b['id']}] {b['service']}: depends on {b['data'].get('depends_on', [])}; "
                           f"usual failures: {b['data'].get('usual_failures', [])}" for b in books)
     user = (f"ALERT: {_alert_text(state.get('alert', {}))}\n\nCANDIDATES:\n{_table(cands)}\n\n"
             f"HYPOTHESES SO FAR:\n{hyp_text or '(none)'}\n\nFACTS:\n{_facts(facts)}\n\nRUNBOOKS:\n{book_text or '-'}"
             "\n\nMECHANISMS: " + "; ".join(f"{k}: {v}" for k, v in MECHANISM_HINTS.items()) + "\n\n"
-            "Decide the root-cause service and mechanism. Cite 1 to 6 ids that support it, give a confidence from "
-            "0 to 100, and set escalate to true if a human should take over.")
+            "Decide the root-cause service and mechanism. Cite 1 to 6 ids that support it and give a confidence "
+            "from 0 to 100. Then the decision: \"root_cause\" when the facts point to one service (the usual case; "
+            "you are the on-call engineer and this is your answer), or \"escalate\" only when they do not point to "
+            "any one service and you cannot name a cause.")
     try:
         parsed, rec = _ask(run, state, "verdict", user, schema)
     except LLMError as e:
         return {"verdict": _fallback(state).model_dump(), "fallback": "B1", "errors": [f"diagnose: {e}"]}
     ranked = list(dict.fromkeys([parsed["service"]] + [h["service"] for h in hyps] + [r["service"] for r in cands]))
     v = Verdict(service=parsed["service"], mechanism=parsed["mechanism"], confidence=parsed["confidence"] / 100,
-                evidence_ids=parsed["evidence_ids"], escalate=parsed["escalate"], rationale=parsed["reasoning"],
+                evidence_ids=parsed["evidence_ids"], escalate=parsed["decision"] == "escalate",
+                rationale=parsed["reasoning"],
                 ranked=ranked[:10])
     return {"verdict": v.model_dump(), "llm_calls": [rec]}
 
