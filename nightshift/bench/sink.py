@@ -95,6 +95,16 @@ class HubSink(LocalSink):
                                    commit_message=f"{len(labels)} labels")
         return {"episodes": len(episodes), "labels": len(labels), "markers": len(markers)}
 
+    def verify(self) -> dict[str, Any]:
+        """What the Hub actually holds, read back after a push: complete bundles, labels, markers, privacy."""
+        data = self.api.list_repo_files(self.repo, repo_type="dataset")
+        labels = self.api.list_repo_files(self.labels_repo, repo_type="dataset")
+        return {"episodes": sum(1 for f in data if f.startswith("episodes/") and f.endswith("/meta.json")),
+                "markers": sum(1 for f in data if f.startswith("progress/") and f.endswith(".json")),
+                "labels": sum(1 for f in labels if f.startswith("labels/") and f.endswith(".json")),
+                "private": all(self.api.repo_info(r, repo_type="dataset").private
+                               for r in (self.repo, self.labels_repo))}
+
     def mark(self, root: Path, wave: int, item_id: str, marker: dict[str, Any]) -> None:
         super().mark(root, wave, item_id, marker)
         p = _marker_path(root, wave, item_id)

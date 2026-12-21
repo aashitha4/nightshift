@@ -526,3 +526,25 @@ def test_hub_repo_takes_the_owner_from_the_token_and_refuses_placeholders():
     for bad in ("YOUR_HF_USERNAME/nightshift-bench", "<your-hf-username>/nightshift-bench", " "):
         with pytest.raises(ValueError, match="placeholder"):
             resolve_repo(bad, Api())
+
+
+def test_hub_verify_reads_back_bundles_labels_markers_and_privacy(tmp_path):
+    from types import SimpleNamespace
+
+    from nightshift.bench.sink import HubSink
+
+    class Api:
+        def create_repo(self, *a, **k):
+            pass
+
+        def list_repo_files(self, repo, repo_type):
+            if repo.endswith("-labels"):
+                return ["labels/w01-0000.json", "labels/w01-0001.json", ".gitattributes"]
+            return ["episodes/w01-0000/meta.json", "episodes/w01-0000/traces.parquet", "episodes/w01-0001/meta.json",
+                    "progress/wave-01/w01-0000.json", "README.md"]
+
+        def repo_info(self, repo, repo_type):
+            return SimpleNamespace(private=True)
+
+    held = HubSink(tmp_path, "me/bench", "tok", api=Api()).verify()
+    assert held == {"episodes": 2, "markers": 1, "labels": 2, "private": True}

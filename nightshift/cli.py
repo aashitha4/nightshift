@@ -246,7 +246,7 @@ def cmd_bench_record(args: argparse.Namespace) -> int:
     token, repo = os.environ.get("HF_TOKEN"), args.hf_repo or os.environ.get("NIGHTSHIFT_HF_REPO")
     if repo and token:
         sink = HubSink(out, repo, token)
-        print(f"publishing to hf://datasets/{repo} (labels: {repo}-labels, both private)")
+        print(f"publishing to hf://datasets/{sink.repo} (labels: {sink.labels_repo}, both private)")
     else:
         sink = LocalSink(out)
         print(f"writing to {out} only" + (" (HF_TOKEN not set)" if repo else ""))
@@ -275,10 +275,15 @@ def cmd_bench_push(args: argparse.Namespace) -> int:
     if not (token and repo):
         print("✗ needs HF_TOKEN and a repo (--hf-repo or NIGHTSHIFT_HF_REPO)", file=sys.stderr)
         return 2
-    counts = HubSink(Path(args.out), repo, token).push_existing(Path(args.out))
-    print(f"pushed to hf://datasets/{repo}: {counts['episodes']} episodes, {counts['markers']} progress markers; "
-          f"{counts['labels']} labels to {repo}-labels (both private)")
-    return 0
+    sink = HubSink(Path(args.out), repo, token)
+    counts = sink.push_existing(Path(args.out))
+    print(f"pushed to hf://datasets/{sink.repo}: {counts['episodes']} episodes, {counts['markers']} progress markers; "
+          f"{counts['labels']} labels to {sink.labels_repo}")
+    held = sink.verify()
+    print(f"on the Hub now: {held['episodes']} bundles, {held['markers']} progress markers, {held['labels']} labels; "
+          f"{'both private' if held['private'] else 'NOT ALL PRIVATE'}")
+    ok = held["private"] and held["episodes"] >= counts["episodes"] and held["labels"] >= counts["labels"]
+    return 0 if ok else 1
 
 
 def cmd_bench_index(args: argparse.Namespace) -> int:
