@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -293,6 +294,53 @@ def cmd_bench_index(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mcp_clients(args: argparse.Namespace) -> int:
+    """Write a clients file for the local issuer, with a fresh secret kept in a file beside it."""
+    import secrets
+
+    from .obsmcp.tokens import hash_secret
+    path = Path(args.clients)
+    if path.exists() and not args.force:
+        print(f"{path} exists (use --force to replace it)", file=sys.stderr)
+        return 1
+    secret = secrets.token_urlsafe(24)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    clients = {"clients": [{"client_id": args.client_id, "secret_sha256": hash_secret(secret),
+                            "tenants": args.tenants, "scopes": args.scopes}]}
+    path.write_text(yaml.safe_dump(clients, sort_keys=False), encoding="utf-8")
+    secret_file = path.with_suffix(path.suffix + ".secret")
+    secret_file.write_text(secret + "\n", encoding="utf-8")
+    with contextlib.suppress(OSError):
+        secret_file.chmod(0o600)
+    print(f"wrote {path} (client {args.client_id}); its secret is in {secret_file}: keep it out of git "
+          "(.nightshift/ is gitignored)")
+    return 0
+
+
+def cmd_mcp_serve(args: argparse.Namespace) -> int:
+    from .obsmcp.server import serve
+    serve(Path(args.bundles), Path(args.clients), host=args.host, port=args.port)
+    return 0
+
+
+def cmd_mcp_triage(args: argparse.Namespace) -> int:
+    """What the analysis tools say about one replayed episode, without a server (a quick look, and a demo)."""
+    from .replay.source import BundleSource
+    from .replay.tools import ObsTools
+    tools = ObsTools(BundleSource(Path(args.bundles) / "episodes" / args.episode))
+    alert = tools.get_alert() or {}
+    print(f"alert: {alert.get('summary', alert.get('name'))} at {alert.get('fired_at')}")
+    top = tools.top_anomalies(minutes=30)
+    for a in top["anomalies"]:
+        print(f"  {a['id']:44} {a['claim']}")
+    if top["order"]:
+        print(f"  {top['order']['id']:44} {top['order']['claim']}")
+    path = tools.trace_critical_path()
+    for e in path["error_origins"] + path["slow_operations"] + tools.log_patterns() + tools.recent_changes():
+        print(f"  {e['id']:44} {e['claim']}")
+    return 0
+
+
 # --------------------------------------------------------------------------- parser
 
 
@@ -379,6 +427,27 @@ def make_parser() -> argparse.ArgumentParser:
     sp = bsub.add_parser("index", help="manifest with checksums, and a coverage report")
     sp.add_argument("--out", default="bench/out")
     sp.set_defaults(fn=cmd_bench_index)
+
+    mcp = sub.add_parser("mcp", help="obs-mcp: the observability tools as an OAuth-protected MCP server")
+    msub = mcp.add_subparsers(dest="cmd", required=True)
+    sp = msub.add_parser("clients", help="create a clients file (and secret) for the local token issuer")
+    sp.add_argument("--clients", default=".nightshift/mcp-clients.yaml")
+    sp.add_argument("--client-id", default="agent")
+    sp.add_argument("--tenants", nargs="+", default=["replay:*"], help="tenant names or globs this client may read")
+    sp.add_argument("--scopes", nargs="+", default=["obs:read", "obs:propose"],
+                    choices=["obs:read", "obs:propose", "obs:execute"])
+    sp.add_argument("--force", action="store_true")
+    sp.set_defaults(fn=cmd_mcp_clients)
+    sp = msub.add_parser("serve", help="serve replayed episodes over Streamable HTTP, one tenant per episode")
+    sp.add_argument("--bundles", default="bench/out", help="a folder with episodes/ (labels/ is never read)")
+    sp.add_argument("--clients", default=".nightshift/mcp-clients.yaml")
+    sp.add_argument("--host", default="127.0.0.1")
+    sp.add_argument("--port", type=int, default=8765)
+    sp.set_defaults(fn=cmd_mcp_serve)
+    sp = msub.add_parser("triage", help="print the analysis tools' evidence for one replayed episode")
+    sp.add_argument("episode")
+    sp.add_argument("--bundles", default="bench/out")
+    sp.set_defaults(fn=cmd_mcp_triage)
     return p
 
 

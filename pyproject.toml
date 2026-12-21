@@ -13,7 +13,8 @@ dependencies = [
 
 [project.optional-dependencies]
 bench = ["pyarrow>=16", "huggingface_hub>=0.24"]
-dev = ["nightshift[bench]", "pytest>=8", "ruff>=0.6"]
+obs = ["mcp>=2.4,<3", "joserfc>=1.0", "uvicorn>=0.30"]
+dev = ["nightshift[bench,obs]", "pytest>=8", "ruff>=0.6"]
 
 [project.scripts]
 nightshift = "nightshift.cli:main"

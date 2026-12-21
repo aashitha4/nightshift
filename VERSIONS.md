@@ -15,6 +15,9 @@ Every result NightShift publishes is tied to these. Change one, then note the da
 | Helm | v3.22.2 (sha256 checked) | `infra/scripts/install-tools.sh` |
 | k3d | v5.9.0 (sha256 checked) | `infra/scripts/install-tools.sh` |
 | Python | ≥ 3.11 (developed on 3.13) | |
+| MCP Python SDK (`mcp`) | 2.4.0 (`>=2.4,<3`) | github.com/modelcontextprotocol/python-sdk |
+| joserfc (JWTs for obs-mcp) | 1.8.0 | the Authlib project; `authlib.jose` is deprecated in its favour |
+| uvicorn | 0.58.0 | obs-mcp's HTTP server |
 
 ## Changes to the stock demo
 
@@ -23,4 +26,3 @@ Every result NightShift publishes is tied to these. Change one, then note the da
 | `ad` container CPU limit 500m (`infra/helm/values-nightshift.yaml`) | `adHighCpu` only shows up as throttling with a CPU limit |
 | `jaeger` memory limit 1500Mi, was 600Mi (`infra/helm/values-nightshift.yaml`) | OOM-killed on the first live run; the recorder needs traces for the whole episode |
 | `cart` gRPC readiness probe on 8080, every 5s, 3 failures (`infra/helm/cart-readiness-patch.yaml`, applied by `up.sh`; the chart's schema only allows httpGet probes) | `failedReadinessProbe` fails cart's health check, but the chart defines no probe, so the flag had no effect (wave 1, w01-0004 twice) |
-| `cart` gRPC readiness probe on 8080, every 5s, 3 failures (`infra/helm/values-nightshift.yaml`) | `failedReadinessProbe` fails cart's health check, but the chart defines no probe, so the flag had no effect (wave 1, w01-0004 twice) |

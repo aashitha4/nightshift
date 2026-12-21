@@ -1,6 +1,7 @@
 """Pull telemetry for one episode window out of the running system.
 
-Prometheus -> metric rows, Jaeger -> span rows (all error spans + a deterministic 10 % of OK spans),
+Prometheus -> metric rows, Jaeger -> span rows (all error spans, all spans of 1 s or more, a deterministic 10 %
+of the other OK spans),
 kubectl -> pod log lines, Kubernetes events and image digests. Every exporter returns plain dicts so the
 bundle writer and the tests never depend on a live cluster.
 """
@@ -93,8 +94,15 @@ class PrometheusExporter:
 # --------------------------------------------------------------------------- Jaeger
 
 
-def _keep_ok_span(span_id: str, rate: int = 10) -> bool:
-    """Deterministic 1-in-`rate` sample, so re-exporting the same window keeps the same spans."""
+SLOW_SPAN_US = 1_000_000
+
+
+def _keep_ok_span(span_id: str, rate: int = 10, duration_us: int = 0) -> bool:
+    """Every slow span (1 s or more), plus a deterministic 1-in-`rate` sample of the rest, so re-exporting the
+    same window keeps the same spans. Slow spans are kept whole because a slowdown that only some requests
+    hit (one shipping route, say) is otherwise sampled away (wave 1, intlShippingSlowdown)."""
+    if duration_us >= SLOW_SPAN_US:
+        return True
     return int(hashlib.sha1(span_id.encode()).hexdigest()[:8], 16) % rate == 0
 
 
@@ -105,7 +113,7 @@ def flatten_jaeger(traces: list[dict[str, Any]], ok_rate: int = 10) -> list[Row]
         for sp in trace.get("spans", []):
             tags = {t["key"]: t.get("value") for t in sp.get("tags", [])}
             error = tags.get("error") in (True, "true") or tags.get("otel.status_code") == "ERROR"
-            if not error and not _keep_ok_span(sp["spanID"], ok_rate):
+            if not error and not _keep_ok_span(sp["spanID"], ok_rate, int(sp.get("duration", 0))):
                 continue
             parent = next((r["spanID"] for r in sp.get("references", []) if r.get("refType") == "CHILD_OF"), None)
             rows.append({
@@ -157,17 +165,18 @@ def flatten_otlp(result: dict[str, Any], ok_rate: int = 10) -> list[Row]:
                 status = sp.get("status", {}) or {}
                 code = status.get("code")
                 error = code in (2, "STATUS_CODE_ERROR", "2")
-                if not error and not _keep_ok_span(span_id, ok_rate):
+                start = int(sp.get("startTimeUnixNano", 0))
+                duration_us = (int(sp.get("endTimeUnixNano", start)) - start) // 1000
+                if not error and not _keep_ok_span(span_id, ok_rate, duration_us):
                     continue
                 kind = sp.get("kind")
                 kind = _KINDS.get(kind, str(kind or "").replace("SPAN_KIND_", "").lower()) if kind else ""
                 attrs = {a["key"]: _otlp_value(a["value"]) for a in sp.get("attributes", [])}
-                start = int(sp.get("startTimeUnixNano", 0))
                 rows.append({
                     "trace_id": _otlp_id(sp.get("traceId")) or "", "span_id": span_id,
                     "parent_span_id": _otlp_id(sp.get("parentSpanId")), "service": service,
                     "name": sp.get("name", ""), "kind": kind, "start_us": start // 1000,
-                    "duration_us": (int(sp.get("endTimeUnixNano", start)) - start) // 1000, "error": error,
+                    "duration_us": duration_us, "error": error,
                     "status_message": str(status.get("message", "") or ""),
                     "attributes": json.dumps(attrs, sort_keys=True, default=str),
                 })
@@ -274,7 +283,7 @@ def topology(spans: list[Row]) -> dict[str, Any]:
     services = sorted({r["service"] for r in spans})
     return {"services": services,
             "edges": [{"from": a, "to": b, **v} for (a, b), v in sorted(edges.items())],
-            "source": "sampled spans (all errors + 10 % of OK spans)"}
+            "source": "sampled spans (all errors, all spans of 1 s or more, 10 % of the rest)"}
 
 
 # --------------------------------------------------------------------------- Kubernetes

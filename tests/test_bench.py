@@ -73,6 +73,14 @@ def test_flatten_keeps_all_errors_and_a_stable_sample_of_ok_spans():
     assert rows == flatten_jaeger([trace])                              # deterministic
 
 
+def test_flatten_keeps_every_slow_ok_span():
+    slow = [span(f"{i:016x}", "p1") for i in range(40)]
+    for s in slow:
+        s["duration"] = 1_500_000
+    rows = flatten_jaeger([jaeger_trace("t1", slow)])
+    assert len(rows) == 40 and not any(r["error"] for r in rows)
+
+
 def test_topology_counts_cross_service_edges():
     rows = flatten_jaeger([jaeger_trace("t1", [span("a", "p1", error=True), span("b", "p2", "a", error=True)])])
     topo = topology(rows)

@@ -4,9 +4,11 @@
 can check, proposes a fix that a policy engine and a human must approve, and verifies that the system recovered.
 The model behind it is trained with reinforcement learning on incidents NightShift records itself.
 
-> Status: **week 3 of 12**: weeks 1 and 2 passed live on GitHub Actions. Wave 1 of NightShift-Bench is recorded
-> and on a private Hugging Face dataset (20 items, 14 with an alert, 26 bundles, no export errors, no leaks),
-> across three runs that also proved the recorder resumes after a killed job. Findings: [docs/WEEK2.md](docs/WEEK2.md).
+> Status: **week 3 of 12 done**. Weeks 1 and 2 passed live on GitHub Actions, and wave 1 of NightShift-Bench is on
+> a private Hugging Face dataset (20 items, 14 with an alert, 26 bundles, no leaks). Week 3 serves those incidents
+> through obs-mcp, an OAuth-protected MCP server with per-tenant isolation and signed evidence. Its analyzers put
+> the true root cause in the top 3 anomalous services for 13 of the 14 incidents. Findings:
+> [docs/WEEK2.md](docs/WEEK2.md), [docs/WEEK3.md](docs/WEEK3.md).
 > Full specification and build guide: [docs/NightShift_Project_Spec.pdf](docs/NightShift_Project_Spec.pdf) (v3).
 
 ## What it will be
@@ -32,7 +34,7 @@ interface** · **grade outcomes, not transcripts** · **escalation is a valid an
 |---|---|
 | 1 | ✅ Fault catalog, chaos orchestrator, ground-truth log, CLI, tests, CI, live 5-fault run (5/5) · ⏳ per-fault signal checks |
 | 2 | ✅ Recorder on GitHub Actions: episode bundles, resumable queue, Hugging Face push; wave 1 (20 items, 26 bundles) on a private HF dataset |
-| 3 | 🔨 Replay backend, obs-mcp v0 (OAuth, tenants, signed evidence), deterministic analyzers |
+| 3 | ✅ Replay backend, obs-mcp v0 (OAuth, tenants, signed evidence), deterministic analyzers; live = replay and zero cross-tenant rows, tested over HTTP |
 | 4 | **MVP**: agent v0 on base Qwen3-4B, tracing, rule and PageRank baselines, first results table on Pages |
 | 5 | Kubernetes-native faults + Chaos Mesh, 300 episodes, frozen splits, dataset v1.0 |
 | 6 | Judge, hypothesis tester, policy, approval, executor, resilience layer, nightly closed loop |
@@ -90,7 +92,7 @@ labels/w01-0007.json          # flag, variant, root-cause service, mechanism, ti
 |---|---|---|
 | Wave plan | Deterministic episode list per wave (fault, variant, hold), sharded across CI jobs; frozen to `bench/plans/wave-NN.json` before recording, so catalog edits only reach new waves | `nightshift/bench/plan.py` |
 | Recorder | Clean baseline → inject → hold (health polled; first breach becomes the alert) → revert → recover → export | `nightshift/bench/recorder.py` |
-| Exporters | Prometheus range queries (15 s step), Jaeger spans (all errors + 10 % of OK, per phase), pod logs, k8s events, image digests | `nightshift/bench/exporters.py`, `metrics.yaml` |
+| Exporters | Prometheus range queries (15 s step), Jaeger spans (all errors, all spans ≥ 1 s from wave 2, 10 % of other OK spans, per phase), pod logs, k8s events, image digests | `nightshift/bench/exporters.py`, `metrics.yaml` |
 | Leakage guards | Flag names redacted everywhere; every metric, span, log line and image entry that mentions the flag provider dropped; labels stored apart | `nightshift/bench/bundle.py` |
 | Resumable queue | Finished items are marked done; re-running a wave records only what's missing; deadline-aware | `nightshift/bench/sink.py` |
 | Publishing | Each episode is pushed to a private Hugging Face dataset as soon as it's written (labels to a separate private repo) | `HubSink` |
@@ -107,6 +109,33 @@ To publish to Hugging Face, add a repository secret `HF_TOKEN` (a write token) a
 `NIGHTSHIFT_HF_REPO` (e.g. `nightshift-bench`; the account is taken from the token, or give `owner/name`). Without them, bundles are kept as workflow artifacts;
 once the secret is there, the `push-bench` workflow uploads a wave that was recorded as artifacts only
 (`nightshift bench push` does the same from a local folder).
+
+## What week 3 builds: replay, analyzers and obs-mcp
+
+The agent never sees raw telemetry dumps. It calls tools, and the analysis tools return small **evidence**
+facts. Each fact has an id it can cite, the query that produced it, and a signature bound to its tenant:
+
+```json
+{"id": "ev:metrics:checkout:errors:0ca493", "kind": "metrics", "service": "checkout", "signal": "errors",
+ "claim": "checkout error ratio rose from 0.000 to 0.356 ratio (robust z +178.0), starting about 2026-12-19T18:12:12Z",
+ "data": {"baseline": 0.0, "incident": 0.356, "z": 178.0, "unit": "ratio", "onset": "..."},
+ "query": {"tool": "top_anomalies", "metric": "span_calls_rate", "baseline": "until ...", "incident": "..."},
+ "sig": "492f2a19..."}
+```
+
+| Piece | What it does | Where |
+|---|---|---|
+| Replay backend | A bundle frozen at its alert, or the live cluster, behind one interface | `nightshift/replay/source.py` |
+| Tools | 11 read tools (templated metrics only, bounded windows) + `propose_action` / `execute_action` behind their own scopes | `nightshift/replay/tools.py` |
+| Analyzers | Robust z-scores on RED and saturation signals, change points, first-anomaly order on the call graph, log templates, trace error origins and slow operations | `nightshift/analyzers/` |
+| Evidence | `ev:` ids, HMAC signatures per tenant, a per-tenant ledger for the judge | `nightshift/evidence.py` |
+| obs-mcp | Streamable HTTP (MCP Python SDK), a local OAuth issuer (RS256 JWTs), checks on audience, expiry, scopes and tenant, protected-resource metadata, and a tenant taken only from the token | `nightshift/obsmcp/` |
+
+```bash
+nightshift mcp triage w01-0012 --bundles bench/out    # the evidence for one recorded incident, no server
+nightshift mcp clients                                # a client + secret for the local issuer (gitignored)
+nightshift mcp serve --bundles bench/out              # http://127.0.0.1:8765/mcp, one tenant per episode
+```
 
 ## Quickstart
 
@@ -144,7 +173,7 @@ See `infra/compose/nightshift.override.yaml`, then use `--env compose`.
 
 ## Week-1 acceptance checklist
 
-- [x] `pytest` green (94 tests, offline)
+- [x] `pytest` green (128 tests, offline)
 - [x] `nightshift chaos validate --env staging` matches the live flagd config
 - [x] `nightshift chaos health --env staging` is CLEAN after about 10 minutes of load; healthy values recorded in `docs/WEEK1.md`
 - [ ] Thresholds in `slo.yaml` tightened per service from the measured values
@@ -158,8 +187,9 @@ See `infra/compose/nightshift.override.yaml`, then use `--env compose`.
 infra/          envs.yaml, k3d cluster template, Helm overrides, up/down/port-forward/run scripts, compose override
 nightshift/     chaos/ (catalog, flags, backends, health, orchestrator, ground truth), cli.py
 nightshift/     bench/ (wave plan, recorder, exporters, bundle writer, sinks, index)
+nightshift/     replay/ (sources, tools, runbooks), analyzers/ (RED, logs, traces), obsmcp/ (issuer, server), evidence.py
 bench/labels/   ground truth (gitignored; the answer key)
-docs/           specification PDF, LIVE.md, WEEK1.md
+docs/           specification PDF, LIVE.md, WEEK1.md, WEEK2.md, WEEK3.md
 tests/          offline tests with fakes for flagd, Prometheus, the clock; pinned demo flag fixture
 ```
 

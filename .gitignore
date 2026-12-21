@@ -14,3 +14,6 @@ bench/labels/*.jsonl
 .env
 kubeconfig*
 bench/out/
+
+# obs-mcp local issuer clients and their secrets
+.nightshift/

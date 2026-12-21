@@ -1,0 +1,139 @@
+# Generic on-call runbooks, one per service, written the way a team writes them before any incident: what the
+# service does, what it depends on, what usually goes wrong, and the safe first moves. They never name the
+# bench's fault catalog or say which symptom comes from which fault (spec 7.2); a test checks that.
+default:
+  owns: "A service of the shop."
+  checks:
+    - "Compare its request rate, error ratio and p95 with the hour before (top_anomalies)."
+    - "Look for a recent deploy, restart or configuration change (recent_changes)."
+    - "Find where its errors start (trace_critical_path) and what its logs say (log_patterns)."
+  safe_actions: ["restart the deployment", "roll back the most recent configuration change"]
+
+frontend:
+  owns: "Server-side rendering and the shop's HTTP API (Next.js); every user request passes through it."
+  depends_on: [ad, cart, checkout, currency, product-catalog, recommendation, shipping, product-reviews]
+  usual_failures:
+    - "Its errors and latency are usually inherited: find the dependency where the errors start before acting here."
+    - "Node.js memory growth leading to restarts."
+  safe_actions: ["restart the deployment", "roll back the most recent configuration change"]
+
+frontend-proxy:
+  owns: "Envoy at the edge: routes / to the frontend, /images to image-provider, and the admin UIs."
+  depends_on: [frontend, image-provider]
+  usual_failures:
+    - "Upstream timeouts surface here as 504s; the upstream is the place to look."
+    - "Slow static assets show up as latency on the image routes only."
+  safe_actions: ["restart the deployment", "roll back the most recent configuration change"]
+
+image-provider:
+  owns: "nginx serving product images."
+  usual_failures: ["Slow or failing image responses; the rest of the shop keeps working."]
+  safe_actions: ["restart the deployment", "roll back the most recent configuration change"]
+
+checkout:
+  owns: "Order placement (Go): reads the cart, prices it, charges payment, ships, empties the cart, emails, publishes the order to Kafka."
+  depends_on: [cart, currency, email, payment, product-catalog, shipping, kafka]
+  usual_failures:
+    - "Errors and latency inherited from any of its seven dependencies; error spans show which call failed."
+    - "A dependency it cannot reach at all (connection refused, DNS) rather than one that answers with errors."
+  safe_actions: ["restart the deployment", "roll back the most recent configuration change"]
+
+cart:
+  owns: "Shopping carts (.NET), stored in valkey-cart."
+  depends_on: [valkey-cart]
+  usual_failures:
+    - "valkey-cart slow, full or unreachable: cart errors and latency, checkout errors downstream."
+    - "Memory or connection pressure on its store."
+  safe_actions: ["restart the deployment", "roll back the most recent configuration change"]
+
+valkey-cart:
+  owns: "Valkey (Redis-compatible) holding the carts."
+  usual_failures: ["Memory pressure and evictions; slow commands under load."]
+  safe_actions: ["restart the deployment (carts are lost)", "roll back the most recent configuration change"]
+
+product-catalog:
+  owns: "The product list and product lookups (Go), backed by a Postgres database."
+  depends_on: [astronomy-db]
+  usual_failures:
+    - "Database slowness or lock waits: high p95 on ListProducts/GetProduct, timeouts upstream."
+    - "Lookups failing for some products only."
+  safe_actions: ["restart the deployment", "roll back the most recent configuration change"]
+
+astronomy-db:
+  owns: "Postgres for the product catalog."
+  usual_failures: ["Lock contention and slow queries; connection exhaustion."]
+  safe_actions: ["roll back the most recent configuration change"]
+
+currency:
+  owns: "Currency conversion (C++)."
+  usual_failures: ["CPU saturation under load; conversion errors fail checkout."]
+  safe_actions: ["restart the deployment", "roll back the most recent configuration change"]
+
+payment:
+  owns: "Card charges (Node.js)."
+  usual_failures:
+    - "Charges failing for a share of requests: checkout errors in proportion."
+    - "Unreachable from checkout (the calls fail before reaching payment, so payment's own metrics look calm)."
+  safe_actions: ["restart the deployment", "roll back the most recent configuration change"]
+
+shipping:
+  owns: "Shipping quotes and shipping orders (Rust); calls quote for prices."
+  depends_on: [quote]
+  usual_failures: ["Slow quotes for some destinations; checkout latency follows."]
+  safe_actions: ["restart the deployment", "roll back the most recent configuration change"]
+
+quote:
+  owns: "Shipping cost calculation (PHP)."
+  usual_failures: ["Slow or failing responses; shipping inherits them."]
+  safe_actions: ["restart the deployment", "roll back the most recent configuration change"]
+
+email:
+  owns: "Order confirmation emails (Ruby)."
+  usual_failures: ["Memory growth until restart; slow sends delay checkout."]
+  safe_actions: ["restart the deployment", "roll back the most recent configuration change"]
+
+recommendation:
+  owns: "Product recommendations (Python), calling product-catalog."
+  depends_on: [product-catalog]
+  usual_failures: ["Memory growth, then restarts and latency on the home and product pages."]
+  safe_actions: ["restart the deployment", "roll back the most recent configuration change"]
+
+ad:
+  owns: "Contextual ads (Java)."
+  usual_failures:
+    - "Errors on GetAds; the page still renders without ads."
+    - "JVM pressure: long GC pauses, CPU saturation, high latency."
+  safe_actions: ["restart the deployment", "roll back the most recent configuration change"]
+
+product-reviews:
+  owns: "Product reviews and their AI summaries (Python), calling the llm service."
+  depends_on: [llm, astronomy-db]
+  usual_failures: ["Slow or failing model calls make review summaries slow."]
+  safe_actions: ["restart the deployment", "roll back the most recent configuration change"]
+
+llm:
+  owns: "A mock language model service used by product-reviews."
+  usual_failures: ["Slow responses or rate limiting."]
+  safe_actions: ["restart the deployment", "roll back the most recent configuration change"]
+
+kafka:
+  owns: "The orders topic between checkout and its consumers."
+  usual_failures: ["Broker slowness: producers back up, consumer lag grows."]
+  safe_actions: ["roll back the most recent configuration change"]
+
+fraud-detection:
+  owns: "Consumes orders from Kafka (Kotlin) and scores them."
+  depends_on: [kafka]
+  usual_failures:
+    - "Consumer stopped or slow: its traffic drains away and records lag on the orders topic grows."
+  safe_actions: ["restart the deployment", "roll back the most recent configuration change"]
+
+accounting:
+  owns: "Consumes orders from Kafka (.NET) and records them."
+  depends_on: [kafka]
+  usual_failures: ["Consumer stopped or slow: lag on the orders topic grows."]
+  safe_actions: ["restart the deployment", "roll back the most recent configuration change"]
+
+load-generator:
+  owns: "Synthetic users (Locust). Not part of the shop: its errors are what users see, never a cause."
+  safe_actions: []

@@ -112,7 +112,9 @@ CALLS = [("get_alert", {}), ("list_metrics", {}), ("query_metric", {"name": "spa
          ("query_metric", {"name": "k8s_pod_cpu", "service": "payment"}),
          ("search_logs", {}), ("search_logs", {"service": "checkout", "contains": "charge", "min_severity": "INFO"}),
          ("error_traces", {}), ("error_traces", {"service": "payment"}), ("service_graph", {}),
-         ("recent_changes", {})]
+         ("recent_changes", {}), ("top_anomalies", {}), ("trace_critical_path", {}),
+         ("trace_critical_path", {"service": "payment"}), ("log_patterns", {"min_severity": "INFO"}),
+         ("get_runbook", {"service": "checkout"})]
 
 
 @pytest.mark.parametrize("tool,args", CALLS)
@@ -130,7 +132,7 @@ def test_replay_is_frozen_at_the_alert(bundle):
     traces = tools.error_traces()
     assert [t["trace_id"] for t in traces] == ["t1"]
     assert [s["service"] for s in traces[0]["error_spans"]] == ["checkout", "payment"]
-    assert tools.recent_changes()[0]["message"] == "configuration change cfg-1a2b3c4d applied"
+    assert tools.recent_changes()[0]["data"]["message"] == "configuration change cfg-1a2b3c4d applied"
 
 
 def test_tool_outputs_never_contain_label_strings_or_the_injection_mechanism(bundle):
