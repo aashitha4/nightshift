@@ -1,4 +1,5 @@
-"""`nightshift` command line: `chaos` (fault injection), `bench` (recording) and `mcp` (obs-mcp)."""
+"""`nightshift` command line: `chaos` (fault injection), `bench` (recording), `mcp` (obs-mcp)
+and `eval` (the agent and baselines)."""
 
 from __future__ import annotations
 
@@ -287,6 +288,28 @@ def cmd_bench_push(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def cmd_bench_pull(args: argparse.Namespace) -> int:
+    """Download one wave's bundles (or, separately, its labels) from the private Hugging Face repos."""
+    from huggingface_hub import HfApi, snapshot_download
+
+    from .bench.sink import resolve_repo
+    token, repo = os.environ.get("HF_TOKEN"), args.hf_repo or os.environ.get("NIGHTSHIFT_HF_REPO")
+    if not (token and repo):
+        print("✗ needs HF_TOKEN and a repo (--hf-repo or NIGHTSHIFT_HF_REPO)", file=sys.stderr)
+        return 2
+    repo = resolve_repo(repo, HfApi(token=token))
+    prefix = f"w{args.wave:02d}-"
+    if args.labels:
+        repo, pattern = f"{repo}-labels", f"labels/{prefix}*.json"
+    else:
+        pattern = f"episodes/{prefix}*/*"
+    snapshot_download(repo_id=repo, repo_type="dataset", allow_patterns=[pattern], local_dir=args.out, token=token)
+    sub = "labels" if args.labels else "episodes"
+    n = len(list((Path(args.out) / sub).glob(f"{prefix}*")))
+    print(f"pulled {n} {sub} of wave {args.wave} from hf://datasets/{repo} into {args.out}")
+    return 0 if n else 1
+
+
 def cmd_bench_index(args: argparse.Namespace) -> int:
     from .bench.index import write_index
     idx = write_index(Path(args.out))
@@ -338,6 +361,44 @@ def cmd_mcp_triage(args: argparse.Namespace) -> int:
     path = tools.trace_critical_path()
     for e in path["error_origins"] + path["slow_operations"] + tools.log_patterns() + tools.recent_changes():
         print(f"  {e['id']:44} {e['claim']}")
+    return 0
+
+
+def cmd_eval_run(args: argparse.Namespace) -> int:
+    from .eval.runner import run_eval
+    factory = None
+    if args.model_url:
+        from .agent.llm import OpenAICompatible
+
+        def factory(trial: int) -> OpenAICompatible:
+            return OpenAICompatible(args.model_url, args.model, temperature=args.temperature, seed=1000 + trial)
+    for system in args.system.split(","):
+        run_eval(system, Path(args.bundles), Path(args.out), kind=args.transport, shard=args.shard, of=args.of,
+                 trials=args.trials, model_factory=factory)
+    return 0
+
+
+def cmd_eval_grade(args: argparse.Namespace) -> int:
+    import json
+
+    from .eval.grade import grade, load_labels, load_runs, markdown
+    res = grade(load_runs(Path(args.runs)), load_labels(Path(args.labels)))
+    Path(args.out).write_text(json.dumps(res, indent=1))
+    print(markdown(res))
+    return 0
+
+
+def cmd_eval_site(args: argparse.Namespace) -> int:
+    import json
+    import os
+    from datetime import UTC, datetime
+
+    from .eval.grade import load_runs
+    from .eval.site import build_site
+    meta = {"built_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"), "commit": os.environ.get("GITHUB_SHA", ""),
+            "dataset": args.dataset}
+    n = build_site(json.loads(Path(args.results).read_text()), load_runs(Path(args.runs)), Path(args.out), meta)
+    print(f"site: {n} run pages in {args.out}")
     return 0
 
 
@@ -424,6 +485,12 @@ def make_parser() -> argparse.ArgumentParser:
     sp.add_argument("--out", default="bench/out")
     sp.add_argument("--hf-repo", default=None, help="HF dataset repo (or NIGHTSHIFT_HF_REPO); needs HF_TOKEN")
     sp.set_defaults(fn=cmd_bench_push)
+    sp = bsub.add_parser("pull", help="download a wave's bundles (or, with --labels, its labels) from Hugging Face")
+    sp.add_argument("--wave", type=int, default=1)
+    sp.add_argument("--out", default="bench/out")
+    sp.add_argument("--labels", action="store_true", help="the sealed labels instead (for grading only)")
+    sp.add_argument("--hf-repo", default=None, help="HF dataset repo (or NIGHTSHIFT_HF_REPO); needs HF_TOKEN")
+    sp.set_defaults(fn=cmd_bench_pull)
     sp = bsub.add_parser("index", help="manifest with checksums, and a coverage report")
     sp.add_argument("--out", default="bench/out")
     sp.set_defaults(fn=cmd_bench_index)
@@ -448,6 +515,33 @@ def make_parser() -> argparse.ArgumentParser:
     sp.add_argument("episode")
     sp.add_argument("--bundles", default="bench/out")
     sp.set_defaults(fn=cmd_mcp_triage)
+
+    e = sub.add_parser("eval", help="run systems over recorded incidents, grade them, build the results site")
+    esub = e.add_subparsers(dest="eval_cmd", required=True)
+    sp = esub.add_parser("run", help="investigate every alerting episode and store each run (labels are not read)")
+    sp.add_argument("--system", required=True, help="B0, B1, B2, or a comma list")
+    sp.add_argument("--bundles", default="bench/out", help="a folder with episodes/")
+    sp.add_argument("--out", default="runs")
+    sp.add_argument("--transport", choices=["mcp", "local"], default="mcp",
+                    help="mcp: through obs-mcp over HTTP with OAuth (default); local: in process")
+    sp.add_argument("--model-url", default=None, help="OpenAI-compatible server, e.g. http://127.0.0.1:8080")
+    sp.add_argument("--model", default="qwen3-4b")
+    sp.add_argument("--temperature", type=float, default=0.2)
+    sp.add_argument("--trials", type=int, default=1)
+    sp.add_argument("--shard", type=int, default=0)
+    sp.add_argument("--of", type=int, default=1)
+    sp.set_defaults(fn=cmd_eval_run)
+    sp = esub.add_parser("grade", help="grade stored runs against the sealed labels")
+    sp.add_argument("--runs", default="runs")
+    sp.add_argument("--labels", default="bench/out/labels")
+    sp.add_argument("--out", default="results.json")
+    sp.set_defaults(fn=cmd_eval_grade)
+    sp = esub.add_parser("site", help="build the static results site")
+    sp.add_argument("--results", default="results.json")
+    sp.add_argument("--runs", default="runs")
+    sp.add_argument("--out", default="site")
+    sp.add_argument("--dataset", default="NightShift-Bench wave 1")
+    sp.set_defaults(fn=cmd_eval_site)
     return p
 
 

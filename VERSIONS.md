@@ -18,6 +18,10 @@ Every result NightShift publishes is tied to these. Change one, then note the da
 | MCP Python SDK (`mcp`) | 2.4.0 (`>=2.4,<3`) | github.com/modelcontextprotocol/python-sdk |
 | joserfc (JWTs for obs-mcp) | 1.8.0 | the Authlib project; `authlib.jose` is deprecated in its favour |
 | uvicorn | 0.58.0 | obs-mcp's HTTP server |
+| LangGraph | 1.3.5, with `langgraph-checkpoint-sqlite` 3.2.0 | the agent graph and its checkpoints |
+| OpenTelemetry SDK | 1.46.2 (OTLP/HTTP exporter 1.46.2) | agent spans, GenAI semantic conventions |
+| llama.cpp | release v1.2.0 (build `b13368`, `llama-b13368-bin-ubuntu-x64.tar.gz`, sha256 checked) | `.github/workflows/eval.yml` |
+| Qwen3-4B | `Qwen/Qwen3-4B-GGUF` at `bc640142`, `Qwen3-4B-Q4_K_M.gguf` (sha256 checked) | the base model (B2) |
 
 ## Changes to the stock demo
 

@@ -1,0 +1,192 @@
+# Run every system over a recorded wave, grade the stored runs against the sealed labels, and publish the results
+# site (Incident Theater) to GitHub Pages.
+#
+#   agent   one job per shard: llama.cpp serves Qwen3-4B (GGUF Q4_K_M) on the runner's CPU; the agent investigates
+#           each incident through obs-mcp (HTTP + OAuth). These jobs download bundles only, never labels.
+#   report  the non-LLM baselines, then grading (the only step that reads labels), then the site.
+#   deploy  GitHub Pages.
+name: eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      wave:
+        description: "bench wave to evaluate"
+        default: "1"
+      shards:
+        description: "parallel agent jobs (1-8)"
+        default: "4"
+      trials:
+        description: "trials per incident"
+        default: "1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eval
+  cancel-in-progress: false
+
+env:
+  LLAMA_TAG: b13368
+  LLAMA_SHA256: 20bc773e5520fd593df1cd7f51d9845f4b7e565296fbda940db739727358ba83
+  MODEL_REPO: Qwen/Qwen3-4B-GGUF
+  MODEL_REVISION: bc640142c66e1fdd12af0bd68f40445458f3869b
+  MODEL_FILE: Qwen3-4B-Q4_K_M.gguf
+  MODEL_SHA256: 7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.m.outputs.shards }}
+    steps:
+      - id: m
+        run: |
+          n="${{ inputs.shards }}"
+          case "$n" in [1-8]) ;; *) echo "::error::shards must be 1-8"; exit 1 ;; esac
+          echo "shards=$(python3 -c "import json; print(json.dumps(list(range($n))))")" >> "$GITHUB_OUTPUT"
+
+  agent:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.plan.outputs.shards) }}
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      NIGHTSHIFT_HF_REPO: ${{ vars.NIGHTSHIFT_HF_REPO }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -e ".[bench,agent]"
+      - name: Pull the wave's bundles (no labels)
+        timeout-minutes: 15
+        run: nightshift bench pull --wave "${{ inputs.wave }}" --out bench/out
+      - name: Cache llama.cpp and the model
+        uses: actions/cache@v4
+        with:
+          path: ~/llm
+          key: llm-${{ env.LLAMA_TAG }}-${{ env.MODEL_SHA256 }}
+      - name: Fetch llama.cpp and Qwen3-4B (checksums pinned)
+        timeout-minutes: 20
+        run: |
+          mkdir -p ~/llm
+          cd ~/llm
+          if [ ! -f "llama-$LLAMA_TAG.tar.gz" ]; then
+            curl -fsSL -o "llama-$LLAMA_TAG.tar.gz" \
+              "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_TAG/llama-$LLAMA_TAG-bin-ubuntu-x64.tar.gz"
+          fi
+          echo "$LLAMA_SHA256  llama-$LLAMA_TAG.tar.gz" | sha256sum -c -
+          mkdir -p llama && tar -xzf "llama-$LLAMA_TAG.tar.gz" -C llama
+          if [ ! -f "$MODEL_FILE" ]; then
+            python -c "from huggingface_hub import hf_hub_download as d; import os; d(os.environ['MODEL_REPO'], os.environ['MODEL_FILE'], revision=os.environ['MODEL_REVISION'], local_dir='.', token=False)"
+          fi
+          echo "$MODEL_SHA256  $MODEL_FILE" | sha256sum -c -
+      - name: Start llama-server
+        run: |
+          bin=$(find ~/llm/llama -name llama-server -type f | head -1)
+          [ -n "$bin" ] || { echo "::error::llama-server not found in the release archive"; exit 1; }
+          dir=$(dirname "$bin")
+          export LD_LIBRARY_PATH="$dir:${LD_LIBRARY_PATH:-}"
+          "$bin" --version || true
+          nohup "$bin" -m ~/llm/"$MODEL_FILE" --alias qwen3-4b -c 8192 -t "$(nproc)" --parallel 1 --jinja \
+            --host 127.0.0.1 --port 8080 > llama-server.log 2>&1 &
+          for i in $(seq 1 120); do
+            curl -fs http://127.0.0.1:8080/health > /dev/null && break
+            sleep 2
+          done
+          curl -fs http://127.0.0.1:8080/health || { tail -50 llama-server.log; exit 1; }
+          echo "llama-server is up ($(nproc) threads)"
+      - name: Investigate (B2, base Qwen3-4B, full agent)
+        timeout-minutes: 200
+        run: |
+          nightshift eval run --system B2 --bundles bench/out --out runs --model-url http://127.0.0.1:8080 \
+            --model qwen3-4b --trials "${{ inputs.trials }}" --shard "${{ matrix.shard }}" --of "${{ inputs.shards }}"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### shard ${{ matrix.shard }}"
+            echo '```'
+            ls runs/B2 2>/dev/null | wc -l | xargs echo "runs:"
+            grep -c "prompt eval time" llama-server.log | xargs echo "model calls:"
+            tail -5 llama-server.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runs-b2-${{ matrix.shard }}
+          path: |
+            runs/B2
+            llama-server.log
+          if-no-files-found: warn
+
+  report:
+    needs: agent
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      NIGHTSHIFT_HF_REPO: ${{ vars.NIGHTSHIFT_HF_REPO }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -e ".[bench,agent]"
+      - name: Pull the wave's bundles
+        run: nightshift bench pull --wave "${{ inputs.wave }}" --out bench/out
+      - name: Baselines (B0 most anomalous, B1 PageRank)
+        run: nightshift eval run --system B0,B1 --bundles bench/out --out runs --trials "${{ inputs.trials }}"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: runs-b2-*
+          path: agent-runs
+      - name: Merge the agent's runs
+        run: |
+          mkdir -p runs/B2
+          for d in agent-runs/*/; do
+            [ -d "$d/runs/B2" ] && cp -r "$d"/runs/B2/* runs/B2/ || true
+            [ -d "$d/B2" ] && cp -r "$d"/B2/* runs/B2/ || true
+          done
+          ls runs/B2 | wc -l | xargs echo "agent runs:"
+      - name: Pull the sealed labels (grading only)
+        run: nightshift bench pull --wave "${{ inputs.wave }}" --labels --out labels-store
+      - name: Grade
+        run: |
+          nightshift eval grade --runs runs --labels labels-store/labels --out results.json | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Build the site
+        run: nightshift eval site --results results.json --runs runs --out site --dataset "NightShift-Bench wave ${{ inputs.wave }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eval-wave-${{ inputs.wave }}
+          path: |
+            results.json
+            results.md
+            runs
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  deploy:
+    needs: report
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
