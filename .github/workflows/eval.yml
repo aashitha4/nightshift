@@ -197,6 +197,7 @@ jobs:
 
   deploy:
     needs: report
+    if: ${{ !cancelled() && needs.report.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       pages: write
