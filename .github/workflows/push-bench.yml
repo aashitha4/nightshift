@@ -28,6 +28,12 @@ jobs:
             echo "::error::Add the HF_TOKEN secret and the NIGHTSHIFT_HF_REPO variable (Settings > Secrets and variables > Actions)."
             exit 1
           fi
+          # Shape only, never the value: a pasted command or a stray space is the usual reason for a 401.
+          case "$HF_TOKEN" in
+            hf_*" "*|*" "*) echo "::error::HF_TOKEN contains a space (${#HF_TOKEN} characters); it is not just the token."; exit 1 ;;
+            hf_*) echo "HF_TOKEN starts with hf_, ${#HF_TOKEN} characters" ;;
+            *) echo "::error::HF_TOKEN does not start with hf_ (${#HF_TOKEN} characters): it is not a Hugging Face token."; exit 1 ;;
+          esac
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
