@@ -11,8 +11,8 @@ from typing import Any
 from .runner import SYSTEMS
 
 
-def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
-    """95% Wilson score interval for k successes in n trials."""
+def wilson(k: float, n: int, z: float = 1.96) -> tuple[float, float]:
+    """95% Wilson score interval for k successes in n trials (k may be fractional: see grade())."""
     if n == 0:
         return (0.0, 0.0)
     p = k / n
@@ -82,7 +82,8 @@ def grade(runs: list[dict[str, Any]], labels: dict[str, dict[str, Any]]) -> dict
         systems[name] = {
             "description": SYSTEMS.get(name, name), "model": next((r["model"] for r in rs if r["model"]), None),
             "runs": n, "episodes": len(per_ep), "trials": trials,
-            "service_acc": round(k / n, 3), "service_ci": wilson(k, n),
+            # trials of one incident are correlated, so the interval counts incidents, not runs
+            "service_acc": round(k / n, 3), "service_ci": wilson(k / n * len(per_ep), len(per_ep)),
             "service_mechanism_acc": round(km / n, 3) if has_llm else None,
             "top3_acc": round(sum(r["score"]["top3_ok"] for r in rs) / n, 3),
             "escalation_rate": round(1 - len(answered) / n, 3),
@@ -114,16 +115,23 @@ def grade(runs: list[dict[str, Any]], labels: dict[str, dict[str, Any]]) -> dict
                                         "trials_ok": sum(x["score"]["service_ok"] for x in mine),
                                         "trials": len(mine)}
         episodes.append(row)
+    # Paired by incident, not by run: trials of one incident are not independent. An incident counts as solved by
+    # a system when most of its trials named the right service.
+    def solved(name: str) -> dict[str, bool]:
+        per: dict[str, list[bool]] = defaultdict(list)
+        for r in by_sys[name]:
+            per[r["episode"]].append(r["score"]["service_ok"])
+        return {e: sum(v) * 2 > len(v) for e, v in per.items()}
+
     comparisons = []
     names = list(systems)
     for i, a in enumerate(names):
         for b in names[i + 1:]:
-            pa = {(r["episode"], r["trial"]): r["score"]["service_ok"] for r in by_sys[a]}
-            pb = {(r["episode"], r["trial"]): r["score"]["service_ok"] for r in by_sys[b]}
+            pa, pb = solved(a), solved(b)
             both = sorted(set(pa) & set(pb))
             only_a = sum(pa[x] and not pb[x] for x in both)
             only_b = sum(pb[x] and not pa[x] for x in both)
-            comparisons.append({"a": a, "b": b, "pairs": len(both), "only_a": only_a, "only_b": only_b,
+            comparisons.append({"a": a, "b": b, "incidents": len(both), "only_a": only_a, "only_b": only_b,
                                 "mcnemar_p": mcnemar_exact(only_a, only_b)})
     return {"systems": systems, "episodes": episodes, "comparisons": comparisons,
             "labels": {"episodes": len(labels)}}
@@ -140,4 +148,5 @@ def markdown(results: dict[str, Any]) -> str:
         rows.append(f"| {name} {s['description']} | {s['service_acc']:.0%} ({lo:.0%}–{hi:.0%}) | {mech} | "
                     f"{s['top3_acc']:.0%} | {ep} | {tok} | {s['wall_p50_s']} s |")
     n = max((s["episodes"] for s in results["systems"].values()), default=0)
-    return "\n".join(rows) + f"\n\n{n} incidents; 1 trial each unless noted.\n"
+    t = max((s["trials"] for s in results["systems"].values()), default=1)
+    return "\n".join(rows) + f"\n\n{n} incidents, {t} trial(s) each; accuracy is over all runs.\n"

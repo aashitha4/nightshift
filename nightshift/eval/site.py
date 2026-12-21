@@ -98,7 +98,7 @@ def index(results: dict[str, Any], meta: dict[str, Any]) -> str:
             cells.append(f"<td><a href='{run_file(n, e['episode'])}'>{esc(ans)}</a>{mech}<br>{mark(r['ok'])}</td>")
         ep_rows.append(f"<tr><td><code>{esc(e['episode'])}</code></td><td><b>{esc(e['truth']['service'])}</b><br>"
                        f"<span class=muted>{esc(e['truth']['mechanism'])}</span></td>{''.join(cells)}</tr>")
-    comps = "".join(f"<tr><td>{esc(c['a'])} vs {esc(c['b'])}</td><td class=num>{c['pairs']}</td>"
+    comps = "".join(f"<tr><td>{esc(c['a'])} vs {esc(c['b'])}</td><td class=num>{c['incidents']}</td>"
                     f"<td class=num>{c['only_a']}</td><td class=num>{c['only_b']}</td>"
                     f"<td class=num>{c['mcnemar_p']}</td></tr>" for c in results["comparisons"])
     n = max((s["episodes"] for s in results["systems"].values()), default=0)
@@ -112,10 +112,14 @@ system below used the same tools; the answers were graded against sealed labels 
 <h2>Results</h2>
 <table><tr><th>System</th><th>Root-cause service (95% CI)</th><th>Service + mechanism</th><th>Top 3</th>
 <th>Evidence precision</th><th>Tokens / incident</th><th>Wall p50</th><th>Fallbacks</th></tr>{''.join(rows)}</table>
-<p class=muted>Evidence precision: the share of cited evidence ids that this run was served and whose signature
+<p class=muted>Accuracy is over all runs; its 95% interval counts incidents, since trials of one incident are
+not independent. Evidence precision: the share of cited evidence ids that this run was served and whose signature
 verifies. Fallbacks: runs where the model was unavailable and the PageRank answer was used instead.</p>
 <h2>Paired comparisons</h2>
-<table><tr><th>Pair</th><th>Runs</th><th>Only first right</th><th>Only second right</th><th>Exact McNemar p</th></tr>
+<p class=muted>Paired by incident: an incident counts as solved when most of a system's trials named the right
+service.</p>
+<table><tr><th>Pair</th><th>Incidents</th><th>Only first right</th><th>Only second right</th><th>Exact McNemar p</th>
+</tr>
 {comps}</table>
 <h2>Every incident</h2>
 <table><tr><th>Incident</th><th>True cause</th>{''.join(f'<th>{esc(x)}</th>' for x in names)}</tr>{''.join(ep_rows)}

@@ -38,12 +38,12 @@ interface** · **grade outcomes, not transcripts** · **escalation is a valid an
 | **NightShift-Bench** | Labelled incidents recorded on throwaway clusters across up to 20 parallel GitHub Actions jobs, published to a private Hugging Face dataset | ✅ recorder built; first wave recorded |
 | **obs-mcp** | Remote MCP server: Streamable HTTP, OAuth (audience, expiry, scopes), tenant isolation, signed evidence, the same tools over live clusters and recordings | ✅ built |
 | **Analyzers** | Robust z-scores on RED and saturation signals, change points, first-anomaly order on the call graph, log templates, trace error origins and slow operations | ✅ built |
-| **Agent** | LangGraph investigation: triage, parallel specialists (metrics, traces, logs, changes), a code-based judge that verifies every cited fact, a hypothesis tester, an LLM-free policy engine, approval gate, executor and SLO check | not built yet |
+| **Agent** | LangGraph investigation: triage, parallel specialists (metrics, traces, logs, changes), a code-based judge, hypotheses, a probe, a verdict with guided decoding, a citation check; fallback, budgets, checkpoints, OpenTelemetry spans | ✅ v0 built, runs on base Qwen3-4B; policy engine, approval gate, executor and SLO check not built yet |
 | **Model** | An open teacher model; rejection-sampling distillation into Qwen3-4B; then GRPO with rewards computed from the sealed labels | not built yet |
 | **Incident memory** | Hybrid retrieval over runbooks and postmortems (BM25 + dense + RRF + cross-encoder), with its own retrieval eval | not built yet |
-| **Evaluation** | Several systems (classic RCA baselines, a DSPy-optimized prompt baseline, the trained model), repeated trials, pass^k, confidence intervals, calibration, an unseen-fault-family split, red-team and resilience suites | not built yet |
+| **Evaluation** | Several systems (classic RCA baselines, a DSPy-optimized prompt baseline, the trained model), repeated trials, pass^k, confidence intervals, calibration, an unseen-fault-family split, red-team and resilience suites | ✅ runner, graders and two classic baselines built; first results on wave 1 |
 | **Serving** | vLLM vs llama.cpp, FP16/AWQ/GGUF, speculative decoding, an "incident storm" load test | not built yet |
-| **Showcase** | Incident Theater on GitHub Pages: replays of every run, plus a small model running in the browser (WebLLM) | not built yet |
+| **Showcase** | Incident Theater on GitHub Pages: replays of every run, plus a small model running in the browser (WebLLM) | ✅ [site live](https://aashitha4.github.io/nightshift/); in-browser model not built yet |
 
 ## Results so far
 
@@ -54,6 +54,7 @@ interface** · **grade outcomes, not transcripts** · **escalation is a valid an
 | Leakage | **0** fault names or traces of the injection mechanism in any bundle or any tool output |
 | Analyzers on the 14 real incidents (replayed at the moment of the alert) | true root cause is the most anomalous service in **7/14** and in the top 3 in **13/14**; 116 citable facts |
 | obs-mcp conformance (CI, real HTTP) | the same 17 tool calls give identical answers live and replayed; a tenant probing another tenant's services through every tool gets **zero rows** |
+| Agent on base Qwen3-4B vs classic RCA (14 incidents × 3 trials, [eval run](https://github.com/aashitha4/nightshift/actions/runs/50781889481)) | root-cause service right in **79%** of runs vs 57% for PageRank and 50% for the most anomalous service; every cited id verified |
 
 ## Fault injection
 
@@ -152,6 +153,70 @@ nightshift mcp clients                                # a client + secret for th
 nightshift mcp serve --bundles bench/out              # http://127.0.0.1:8765/mcp, one tenant per episode
 ```
 
+## The agent and its evaluation
+
+```
+ triage ─┬─ metrics ─┐
+         ├─ traces  ─┤
+         ├─ logs    ─┼─ judge ── hypothesize (LLM) ── probe ── diagnose (LLM) ── check
+         └─ changes ─┘   code                          tools                     code
+```
+
+| Step | What it does |
+|---|---|
+| Triage | Reads the alert and the service graph |
+| Specialists | Four in parallel, each calling obs-mcp: anomalies, error origins and slow operations, new log templates, Kubernetes events |
+| Judge (code) | Rejects anything that isn't signed evidence, then scores candidate services from the specialists' findings (z-score, deepest anomalous service, error-origin share, slowdown, new log templates, events, PageRank) |
+| Hypothesize (LLM) | Up to three root-cause hypotheses, each with the evidence ids behind it, and the one service to probe next |
+| Probe | Looks deeper at that service: its error origins and slow calls, its logs down to INFO, its runbook |
+| Diagnose (LLM) | The verdict: service, mechanism, 1–6 cited ids, a confidence, and a decision (`root_cause` or `escalate`) |
+| Check (code) | Every cited id must be evidence this run was served; others are dropped, and confidence is capped if nothing cited is about the named service |
+
+The model talks to any OpenAI-compatible server (llama.cpp, vLLM) with **JSON-schema guided decoding**: the
+service and mechanism must come from the known lists and each cited id from the facts it was shown, so a small
+model can't produce a malformed or invented answer. If the model is down or over budget, the run returns the
+PageRank answer and records that it did. Budgets cap tool calls and model calls. LangGraph's SQLite checkpointer
+resumes a killed run without repeating its tool calls (tested). Every step emits an OpenTelemetry span with the
+GenAI semantic conventions (model, tokens, tool name), stored with the run and exported to Arize Phoenix when
+`OTEL_EXPORTER_OTLP_ENDPOINT` is set.
+
+**How it is measured.** The eval workflow (`.github/workflows/eval.yml`) serves Qwen3-4B (GGUF Q4_K_M, checksum
+pinned) with llama.cpp on the runners' CPUs, one shard per job. Every system investigates every alerting incident
+**through obs-mcp over HTTP with a per-incident OAuth token**. Every run is stored: verdict, citations, tool calls,
+prompts, outputs and spans. Grading is a separate step and the only one that reads the sealed labels, so a grader
+fix never needs a rerun. It reports accuracy with Wilson 95% intervals, pass^k over repeated trials, top-3
+accuracy, evidence precision, tokens, wall time and paired exact McNemar tests. The results and a replay of every
+run are published as Incident Theater: **https://aashitha4.github.io/nightshift/**.
+
+| System | What it is |
+|---|---|
+| B0 | Rule baseline: the most anomalous service by robust z-score |
+| B1 | Classic RCA: personalized PageRank on the anomaly-weighted call graph (the MonitorRank / MicroRCA family) |
+| B2 | Base Qwen3-4B in the full agent, no tuning |
+
+First results, on the 14 alerting incidents of wave 1, 3 trials each
+([eval run](https://github.com/aashitha4/nightshift/actions/runs/50781889481), replays on the site):
+
+| System | Root-cause service (95% CI) | Service + mechanism | pass^3 | Top 3 | Evidence precision | Tokens / incident | Wall time p50 (CPU) |
+|---|---|---|---|---|---|---|---|
+| B0 most anomalous service | 50% (27–73%) | n/a | 50% | 93% | 100% | 0 | 0.04 s |
+| B1 PageRank RCA | 57% (33–79%) | n/a | 57% | 93% | 100% | 0 | 0.04 s |
+| **B2 base Qwen3-4B, full agent** | **79% (52–92%)** | 43% | 71% | 93% | 100% | 3,271 | 137 s |
+
+How to read it:
+
+- The agent solves 11 incidents (right in most trials) to PageRank's 8. It gets four that both baselines miss:
+  three faults in product-catalog or cart whose loudest symptom is at checkout, and a stalled Kafka consumer
+  (fraud-detection) whose loudest symptom is at accounting. It loses one (an Envoy latency fault, where it blames the AI assistant service).
+- With 14 incidents that lead is **not yet statistically significant** (exact McNemar p = 0.38, paired by
+  incident). The intervals count incidents, not runs, since trials of one incident are not independent.
+- Mechanisms are the weak spot (43%): the base model says `error_injection` for most error-shaped incidents.
+- These incidents were also used while building the analyzers and the prompts, so they are development numbers.
+  Held-out incidents, and fault families never seen in development, decide the real score.
+- The two incidents every system misses are the hard ones: a datastore running out of memory (the errors start in
+  cart, the loudest symptom is checkout) and a shipping slowdown whose slow spans were sampled away in this wave
+  (the recorder now keeps every slow span).
+
 ## Engineering notes
 
 Things the live runs taught, each now handled in code and covered by a test:
@@ -174,6 +239,10 @@ Things the live runs taught, each now handled in code and covered by a test:
   recorder now keeps every span of 1 s or more.
 - **Evidence ids are content hashes, signatures are per tenant.** Two incidents with the same fact share an id,
   but a fact copied from one tenant to another fails the signature check.
+- **A boolean field is a question the model may read differently.** On the first full run, Qwen3-4B set
+  `escalate: true` on all 14 incidents, even at 95% confidence: it read the flag as "page a human about this
+  incident". Every answer was graded as a hand-over, although the service it named was right in 10 of 14. The verdict
+  now asks for an explicit decision, `root_cause` or `escalate`, with a sentence on when each applies.
 - **A lost CI job must still leave evidence.** Step timeouts, process-group cleanup and a log tail in the job
   summary, because twice GitHub kept no job log at all.
 
@@ -186,6 +255,19 @@ uv venv .venv && uv pip install --python .venv -e ".[dev]"   # or: python -m ven
 .venv/bin/pytest -q            # Windows: .venv\Scripts\pytest -q
 nightshift chaos list          # the fault catalog
 ```
+
+### Evaluate (no cluster)
+
+```bash
+nightshift eval run --system B0,B1 --bundles bench/out --out runs      # baselines, through obs-mcp
+llama-server -m Qwen3-4B-Q4_K_M.gguf --jinja -c 8192 --port 8080       # any OpenAI-compatible server
+nightshift eval run --system B2 --bundles bench/out --out runs --model-url http://127.0.0.1:8080 --trials 3
+nightshift eval grade --runs runs --labels bench/out/labels            # the only step that reads labels
+nightshift eval site --runs runs --out site                            # Incident Theater
+```
+
+`nightshift bench pull --wave 1` downloads a wave from the private Hugging Face dataset (needs `HF_TOKEN`); on
+GitHub, the **eval** workflow does all of the above and deploys the site.
 
 ### Live (k3d)
 
@@ -219,6 +301,7 @@ infra/          envs.yaml, k3d cluster template, Helm overrides, up/down/port-fo
 nightshift/     chaos/ (catalog, flags, backends, health, orchestrator, ground truth), cli.py
 nightshift/     bench/ (wave plan, recorder, exporters, bundle writer, sinks, index)
 nightshift/     replay/ (sources, tools, runbooks), analyzers/ (RED, logs, traces), obsmcp/ (issuer, server), evidence.py
+nightshift/     agent/ (graph, model client, toolbox, tracing), eval/ (baselines, runner, graders, site)
 bench/plans/    frozen wave plans
 bench/labels/   ground truth (gitignored; the answer key)
 docs/           LIVE.md (where and how to run live)

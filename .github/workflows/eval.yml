@@ -19,6 +19,9 @@ on:
       trials:
         description: "trials per incident"
         default: "1"
+      regrade_run:
+        description: "optional: an earlier eval run id; regrade its stored runs and rebuild the site, no new runs"
+        default: ""
 
 permissions:
   contents: read
@@ -49,6 +52,7 @@ jobs:
 
   agent:
     needs: plan
+    if: inputs.regrade_run == ''
     runs-on: ubuntu-latest
     timeout-minutes: 240
     strategy:
@@ -130,10 +134,14 @@ jobs:
 
   report:
     needs: agent
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
     env:
+      GH_TOKEN: ${{ github.token }}
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
       NIGHTSHIFT_HF_REPO: ${{ vars.NIGHTSHIFT_HF_REPO }}
     steps:
@@ -145,13 +153,22 @@ jobs:
         run: pip install -e ".[bench,agent]"
       - name: Pull the wave's bundles
         run: nightshift bench pull --wave "${{ inputs.wave }}" --out bench/out
+      - name: Stored runs of an earlier eval (regrade only)
+        if: inputs.regrade_run != ''
+        run: |
+          gh run download "${{ inputs.regrade_run }}" -R "$GITHUB_REPOSITORY" -n "eval-wave-${{ inputs.wave }}" -D old
+          mkdir -p runs && cp -r old/runs/* runs/
+          ls runs
       - name: Baselines (B0 most anomalous, B1 PageRank)
+        if: inputs.regrade_run == ''
         run: nightshift eval run --system B0,B1 --bundles bench/out --out runs --trials "${{ inputs.trials }}"
       - uses: actions/download-artifact@v4
+        if: inputs.regrade_run == ''
         with:
           pattern: runs-b2-*
           path: agent-runs
       - name: Merge the agent's runs
+        if: inputs.regrade_run == ''
         run: |
           mkdir -p runs/B2
           for d in agent-runs/*/; do

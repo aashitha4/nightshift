@@ -210,7 +210,8 @@ def test_eval_end_to_end_through_obs_mcp(bench, tmp_path):
     assert b2["service_acc"] == 1.0 and b2["pass^2"] == 1.0 and b2["evidence_precision"] == 1.0
     assert b2["service_mechanism_acc"] == 1.0 and res["systems"]["B0"]["service_mechanism_acc"] is None
     assert {(c["a"], c["b"]) for c in res["comparisons"]} == {("B0", "B1"), ("B0", "B2"), ("B1", "B2")}
-    assert "B2 base model, full agent | 100%" in markdown(res)
+    assert "B2 base model, full agent | 100%" in markdown(res) and "2 incidents, 2 trial(s)" in markdown(res)
+    assert all(c["incidents"] == 2 for c in res["comparisons"])
 
     site = tmp_path / "site"
     assert build_site(res, load_runs(out), site, {"commit": "abc1234"}) == 6
