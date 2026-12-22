@@ -49,6 +49,9 @@ services:
   # LLM-backed shopping assistant. Healthy server p95 ~185 ms against the demo's mock LLM;
   # aiSlowResponse=5sec took it to 14,750 ms on wave 1 and nothing alerted, because agent was not listed.
   # Little traffic (~0.08 requests/s), so a window with no data is not a problem.
+  # At that traffic a 5m window holds ~24 requests, so one failed request reads as 4.2% and a 2% limit
+  # stopped a recording shard on a clean baseline (wave 2). Its faults are CPU and latency faults.
   agent:
     max_p95_ms: 5000
+    max_error_ratio: 0.1
     optional: true

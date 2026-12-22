@@ -23,7 +23,7 @@ from typing import Any
 
 from ..chaos.catalog import Catalog
 from ..chaos.groundtruth import GroundTruthRecord, utcnow
-from ..chaos.orchestrator import SAFE_END, Orchestrator, OrchestratorError
+from ..chaos.orchestrator import SAFE_END, NotCleanError, Orchestrator, OrchestratorError
 from .bundle import Redactor, write_bundle
 from .exporters import JaegerExporter, K8sExporter, PrometheusExporter
 from .plan import PlanItem
@@ -180,7 +180,17 @@ class Recorder:
                 self.log(f"⏹ {summary['stopped']}; {len(summary['left'])} items go back to the queue")
                 break
             try:
-                result = self.record_item(item)
+                try:
+                    result = self.record_item(item)
+                except NotCleanError as exc:
+                    # A red SLO caught at the end of the baseline (one failed request on a low-traffic
+                    # service is enough) spoils that baseline, not the shard: settle and record it again,
+                    # once, if there is time. Nothing was injected and no bundle was written.
+                    left = self._time_left()
+                    if left is not None and left < need:
+                        raise
+                    self.log(f"  ↻ {item.episode_id}: {exc}; settling and recording the baseline again")
+                    result = self.record_item(item)
             except (OrchestratorError, EpisodeTimeout) as exc:
                 summary["stopped"] = f"{item.episode_id}: {exc}"
                 summary["left"] = [i.episode_id for i in todo[n:]]

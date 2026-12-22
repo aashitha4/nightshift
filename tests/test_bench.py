@@ -312,6 +312,40 @@ def test_recorder_retries_no_effect_and_stops_at_deadline(rig, catalog, tmp_path
     assert summary["stopped"].startswith("deadline") and summary["left"] == ["w01-0001", "w01-0002"]
 
 
+def test_a_dirty_baseline_is_recorded_again_not_the_end_of_the_shard(rig, catalog, tmp_path):
+    from nightshift.chaos.health import HealthReport, ServiceHealth
+
+    real = rig.health
+
+    class Blip:
+        dirty = 0
+
+        def check(self):
+            if self.dirty:
+                self.dirty -= 1
+                return HealthReport([ServiceHealth("agent", 0.045, 180.0, ["error ratio 0.045 > 0.02"])])
+            return real.check()
+
+    blip = rig.health = Blip()
+    items = plan_wave(catalog, 1, 2, hold_range_s=(60, 60), flags=["paymentFailure", "cartFailure"])
+    rec, _ = make_recorder(rig, catalog, tmp_path)
+    inner, baselines = rec.sleep, []
+
+    def sleep(s):
+        inner(s)
+        if s == rec.s.baseline_s:
+            baselines.append(s)
+            if len(baselines) == 1:
+                blip.dirty = 1  # the shop turns red right as the first baseline ends
+
+    rec.sleep = sleep
+    summary = rec.record(items)
+    assert summary["stopped"] is None
+    assert [r["final_status"] for r in summary["recorded"]] == ["completed", "completed"]
+    assert len(baselines) == 3                                          # the spoiled one, then one per episode
+    assert any("recording the baseline again" in line for line in rig.logs)
+
+
 def test_watchdog_reverts_a_stuck_episode_and_keeps_the_finished_ones(rig, catalog, tmp_path):
     import time as real_time
 
