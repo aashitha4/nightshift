@@ -246,3 +246,13 @@ def test_cluster_without_chaos_mesh_has_no_active_experiments(monkeypatch):
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
         cmd, 1, "", 'error: the server doesn\'t have a resource type "networkchaos"'))
     assert KubectlChaosMesh(target_namespace="otel-demo").active() == {}
+
+
+def test_memory_stressor_is_shielded_from_the_oom_killer():
+    """The OOM killer must take the service, not the stress process, or the fault leaves no trace."""
+    from nightshift.chaos.catalog import Catalog
+
+    for name in ("memStress@checkout", "memStress@product-catalog", "memStress@recommendation"):
+        fault = Catalog.load().get(name)
+        spec = fault.chaos_manifest("512MB", "x", "nightshift-chaos", "otel-demo")["spec"]
+        assert spec["stressors"]["memory"]["oomScoreAdj"] == -1000

@@ -189,11 +189,13 @@ chaos:
   memStress:
     mechanism: memory_pressure
     kind: StressChaos
-    spec: { mode: all, stressors: { memory: { workers: 1, size: 512MB } } }
+    spec: { mode: all, stressors: { memory: { workers: 1, size: 512MB, oomScoreAdj: -1000 } } }
     variants:
       512MB: { stressors: { memory: { size: 512MB } } }
     targets:
       recommendation: [frontend]
       product-catalog: [frontend, checkout, recommendation]
       checkout: [frontend]
-    notes: Pushes the container past its memory limit; the kernel OOM-kills it and it restarts.
+    notes: >-
+      Pushes the container past its memory limit; the kernel OOM-kills it and it restarts. The
+      stressor runs with oom_score_adj -1000, so the OOM killer takes the service, not the stressor.

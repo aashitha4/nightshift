@@ -382,7 +382,8 @@ class Orchestrator:
         expected = {fault.root_cause_service, *fault.affected_services}
         rec.impact_visible = bool(expected & rec.impact.keys())
         if rec.impact_visible:
-            self.log(f"  ⚡ impact: {'; '.join(report.problems)[:160]}")
+            seen = "; ".join(f"{svc}: {', '.join(probs)}" for svc, probs in sorted(rec.impact.items()))
+            self.log(f"  ⚡ impact: {seen[:160]}")
         else:
             seen = f" (only elsewhere: {', '.join(sorted(rec.impact))})" if rec.impact else ""
             self.log(f"  ! no visible impact on {', '.join(sorted(expected))}{seen}")
