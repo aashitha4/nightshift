@@ -94,7 +94,7 @@ jobs:
           echo "$MODEL_SHA256  $MODEL_FILE" | sha256sum -c -
       - name: Start llama-server
         run: |
-          bin=$(find ~/llm/llama -name llama-server -type f | head -1)
+          bin=$(find ~/llm/llama -name llama-server -type f -print -quit)
           [ -n "$bin" ] || { echo "::error::llama-server not found in the release archive"; exit 1; }
           dir=$(dirname "$bin")
           export LD_LIBRARY_PATH="$dir:${LD_LIBRARY_PATH:-}"

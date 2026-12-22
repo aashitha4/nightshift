@@ -34,6 +34,6 @@ rm -rf "$tmpd"
 echo "==> k3d ${K3D_VERSION}"
 fetch_verified "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-amd64" "$K3D_SHA256" /usr/local/bin/k3d
 
-/usr/local/bin/kubectl version --client | head -1
+/usr/local/bin/kubectl version --client | sed -n 1p
 /usr/local/bin/helm version --short
-/usr/local/bin/k3d version | head -1
+/usr/local/bin/k3d version | sed -n 1p

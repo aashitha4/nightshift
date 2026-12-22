@@ -28,9 +28,9 @@ EOF
 sysctl --system >/dev/null
 
 echo
-kubectl version --client | head -1
+kubectl version --client | sed -n 1p
 helm version --short
-k3d version | head -1
+k3d version | sed -n 1p
 docker --version
 echo
 echo "Done. Log out and back in (or run 'newgrp docker') so $TARGET_USER can use docker without sudo."

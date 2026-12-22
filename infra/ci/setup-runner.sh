@@ -15,4 +15,4 @@ echo "==> kernel settings (OpenSearch, many pods on one node)"
 sysctl -w vm.max_map_count=262144 fs.inotify.max_user_instances=1024 fs.inotify.max_user_watches=1048576
 
 bash infra/scripts/install-tools.sh
-nproc; free -h | head -2
+nproc; free -h | sed -n 1,2p
