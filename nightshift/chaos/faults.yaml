@@ -157,3 +157,43 @@ faults:
     bench_variants: []
     usable: false
     notes: Browser-side INP; backend telemetry barely sees it. Stretch goal (real-user monitoring).
+
+# Kubernetes-native faults, injected as Chaos Mesh experiments (k3d only). Each template becomes one fault per
+# target service, named <template>@<service>; the value under each target lists where else symptoms show.
+# A variant is merged into the experiment's spec. The experiments live in their own namespace, so their events
+# never reach the bundles, and the pods are selected by the demo chart's service label.
+chaos:
+  netDelay:
+    mechanism: network_latency
+    kind: NetworkChaos
+    spec: { action: delay, mode: all, delay: { latency: 300ms, jitter: 20ms, correlation: "25" } }
+    variants:
+      300ms: { delay: { latency: 300ms } }
+      1s: { delay: { latency: 1s } }
+    targets:
+      product-catalog: [frontend, checkout, recommendation]
+      currency: [frontend, checkout]
+      shipping: [checkout, frontend]
+      cart: [frontend, checkout]
+  netLoss:
+    mechanism: packet_loss
+    kind: NetworkChaos
+    spec: { action: loss, mode: all, loss: { loss: "30", correlation: "25" } }
+    variants:
+      30%: { loss: { loss: "30" } }
+      60%: { loss: { loss: "60" } }
+    targets:
+      payment: [checkout, frontend]
+      currency: [frontend, checkout]
+      product-catalog: [frontend, checkout, recommendation]
+  memStress:
+    mechanism: memory_pressure
+    kind: StressChaos
+    spec: { mode: all, stressors: { memory: { workers: 1, size: 512MB } } }
+    variants:
+      512MB: { stressors: { memory: { size: 512MB } } }
+    targets:
+      recommendation: [frontend]
+      product-catalog: [frontend, checkout, recommendation]
+      checkout: [frontend]
+    notes: Pushes the container past its memory limit; the kernel OOM-kills it and it restarts.

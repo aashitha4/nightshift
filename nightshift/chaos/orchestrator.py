@@ -2,7 +2,8 @@
 
 Rules it enforces (each one is tested):
   * refuses to start an episode unless no fault is active and the baseline SLOs are green
-  * a write only counts once flagd itself reports the new variant (OFREP), not when the file changed
+  * a write only counts once flagd itself reports the new variant (OFREP), not when the file changed; a Chaos
+    Mesh experiment only counts once Chaos Mesh reports it injected into every selected pod
   * revert always runs, even on Ctrl-C or an exception during the hold
   * an episode is only "completed" when the shop is healthy again; otherwise the cycle stops,
     because every later recording would be contaminated
@@ -22,7 +23,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 
-from .backends import BackendError, FlagStore, FlagVerifier, PodWatcher, Restarter
+from .backends import BackendError, ChaosInjector, FlagStore, FlagVerifier, PodWatcher, Restarter
 from .catalog import OFF_VARIANT, Catalog, Fault
 from .flags import active_faults, all_off, config_hash, injected_variant, set_variant
 from .groundtruth import GroundTruthLog, GroundTruthRecord, utcnow
@@ -92,12 +93,14 @@ class Orchestrator:
         restarter: Restarter | None = None,
         settings: Settings | None = None,
         pods: PodWatcher | None = None,
+        chaos: ChaosInjector | None = None,
         log: Log = print,
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
     ):
         self.store, self.catalog, self.labels = store, catalog, labels
         self.verifier, self.health, self.restarter, self.pods = verifier, health, restarter, pods
+        self.chaos = chaos
         self._restart_base: dict[str, dict[str, int]] = {}
         self.s = settings or Settings()
         self.log, self.sleep, self.monotonic = log, sleep, monotonic
@@ -105,7 +108,11 @@ class Orchestrator:
     # ------------------------------------------------------------------ read-only
 
     def active(self) -> dict[str, str]:
-        return active_faults(self.store.read(), self.catalog)
+        """Every injected fault: flags set away from off, and NightShift's Chaos Mesh experiments."""
+        found = active_faults(self.store.read(), self.catalog)
+        if self.chaos is not None:
+            found |= self.chaos.active()
+        return found
 
     def check_health(self) -> HealthReport | None:
         return self.health.check() if self.health else None
@@ -180,19 +187,55 @@ class Orchestrator:
                     f"(last seen: {last}). Is the flag file the one flagd watches?")
             self.sleep(self.s.poll_interval_s)
 
+    def _wait_chaos(self, fault: Fault, present: bool) -> None:
+        assert self.chaos is not None
+        deadline = self.monotonic() + max(self.s.verify_timeout_s, 60.0)
+        while True:
+            try:
+                ok = self.chaos.injected(fault) if present else not self.chaos.exists(fault)
+            except BackendError as exc:
+                ok, last = False, exc
+            else:
+                last = None
+            if ok:
+                return
+            if self.monotonic() >= deadline:
+                what = "report it injected" if present else "remove it"
+                raise OrchestratorError(f"Chaos Mesh did not {what} for {fault.flag} in time"
+                                        + (f" ({last})" if last else ""))
+            self.sleep(self.s.poll_interval_s)
+
+    def _inject_chaos(self, fault: Fault, variant: str) -> tuple[str, str]:
+        if self.chaos is None:
+            raise OrchestratorError(f"{fault.flag} is a Chaos Mesh fault, but no Chaos Mesh backend is configured")
+        before = config_hash({"active": self.active()})
+        current = self.active()
+        if current.get(fault.flag) == variant:
+            self.log(f"  = {fault.flag} already at {variant} (no-op)")
+            self._wait_chaos(fault, True)
+            return before, before
+        others = {k: v for k, v in current.items() if k != fault.flag}
+        if others and not self.s.allow_multi:
+            raise OrchestratorError(f"other faults active {others}; pass allow_multi for multi-fault episodes")
+        manifest = self.chaos.apply(fault, variant)
+        self._wait_chaos(fault, True)
+        return before, config_hash(manifest)
+
     def inject(self, fault: Fault, variant: str) -> tuple[str, str]:
-        """Set the fault and wait until flagd serves it. Returns (hash_before, hash_after)."""
+        """Set the fault and wait until flagd (or Chaos Mesh) serves it. Returns (hash_before, hash_after)."""
         if not fault.usable:
             raise OrchestratorError(f"{fault.flag} is not usable as a fault: {fault.notes}")
         if fault.k8s_only and not self.s.is_kubernetes:
             raise OrchestratorError(f"{fault.flag} only works on Kubernetes")
+        if fault.kind == "chaos":
+            return self._inject_chaos(fault, variant)
         config = self.store.read()
         before = config_hash(config)
         if injected_variant(config, fault) == variant:
             self.log(f"  = {fault.flag} already at {variant} (no-op)")
             self._wait_for_variant(fault, variant)
             return before, before
-        others = {k: v for k, v in active_faults(config, self.catalog).items() if k != fault.flag}
+        others = {k: v for k, v in self.active().items() if k != fault.flag}
         if others and not self.s.allow_multi:
             raise OrchestratorError(f"other faults active {others}; pass allow_multi for multi-fault episodes")
         new = set_variant(config, fault, variant)
@@ -201,6 +244,12 @@ class Orchestrator:
         return before, config_hash(new)
 
     def revert(self, fault: Fault) -> str:
+        if fault.kind == "chaos":
+            if self.chaos is None:
+                raise OrchestratorError(f"no Chaos Mesh backend to revert {fault.flag}")
+            self.chaos.delete(fault)
+            self._wait_chaos(fault, False)
+            return config_hash({"active": self.active()})
         config = self.store.read()
         if injected_variant(config, fault) != OFF_VARIANT:
             config = set_variant(config, fault, OFF_VARIANT)
@@ -215,6 +264,11 @@ class Orchestrator:
             self.store.write(all_off(config, self.catalog))
         for flag in active:
             self._wait_for_variant(self.catalog.get(flag), OFF_VARIANT)
+        if self.chaos is not None:
+            for name, variant in self.chaos.active().items():
+                if name in self.catalog:
+                    self.revert(self.catalog.get(name))
+                    active[name] = variant
         return active
 
     def wait_until_clean(self) -> HealthReport | None:

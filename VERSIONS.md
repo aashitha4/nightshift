@@ -6,6 +6,7 @@ Every result NightShift publishes is tied to these. Change one, then note the da
 |---|---|---|
 | OpenTelemetry demo | 3.2.0 (released 2026-12-10) | github.com/open-telemetry/opentelemetry-demo |
 | Helm chart `open-telemetry/opentelemetry-demo` | 0.43.1 (appVersion 3.2.0) | github.com/open-telemetry/opentelemetry-helm-charts |
+| Helm chart `chaos-mesh` | 2.8.10 (sha256 `c0662f5b…2028`, checked in `infra/scripts/up.sh`) | charts.chaos-mesh.org |
 | flagd | v0.19.0 (chart default) | ghcr.io/open-feature/flagd |
 | Flag file (k8s) | `/app/data/demo.flagd.json` in the `flagd-ui` sidecar of `deploy/flagd` (= `/etc/flagd` in flagd) | chart values `components.flagd` |
 | Flag file (compose) | `src/flagd/demo.flagd.json` in the demo repo, bind-mounted to `/etc/flagd` | demo `compose.yaml` |

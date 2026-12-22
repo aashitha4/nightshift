@@ -12,6 +12,8 @@ CLUSTER="nightshift-${ENV_NAME}"
 CONTEXT="k3d-${CLUSTER}"
 NAMESPACE="otel-demo"
 CHART_VERSION="0.43.1"   # demo 3.2.0; keep in sync with VERSIONS.md
+CHAOS_MESH_VERSION="2.8.10"   # keep in sync with VERSIONS.md
+CHAOS_MESH_SHA256="c0662f5bb277e6b77049486b500fd0ea5017637af5641738ffc108b0c6972028"
 
 if ! k3d cluster list -o json | grep -q "\"name\": *\"${CLUSTER}\""; then
   echo "==> creating k3d cluster ${CLUSTER}"
@@ -35,6 +37,21 @@ echo "==> cart readiness probe (infra/helm/cart-readiness-patch.yaml)"
 kubectl --context "${CONTEXT}" -n "${NAMESPACE}" patch deploy cart \
   --patch-file "${ROOT}/infra/helm/cart-readiness-patch.yaml"
 kubectl --context "${CONTEXT}" -n "${NAMESPACE}" rollout status deploy/cart --timeout=5m
+
+if [[ "${NIGHTSHIFT_CHAOS_MESH:-1}" == "1" ]]; then
+  echo "==> Chaos Mesh ${CHAOS_MESH_VERSION} (Kubernetes-native faults; NIGHTSHIFT_CHAOS_MESH=0 skips it)"
+  CHART_TGZ="$(mktemp -d)/chaos-mesh-${CHAOS_MESH_VERSION}.tgz"
+  curl -fsSL -o "${CHART_TGZ}" "https://charts.chaos-mesh.org/chaos-mesh-${CHAOS_MESH_VERSION}.tgz"
+  echo "${CHAOS_MESH_SHA256}  ${CHART_TGZ}" | sha256sum -c -
+  helm upgrade --install chaos-mesh "${CHART_TGZ}" \
+    --kube-context "${CONTEXT}" \
+    --namespace chaos-mesh --create-namespace \
+    --values "${ROOT}/infra/helm/chaos-mesh-values.yaml" \
+    --wait --timeout 10m
+  # Experiments live in their own namespace: their events never land in the shop's namespace, which is recorded.
+  kubectl --context "${CONTEXT}" create namespace nightshift-chaos --dry-run=client -o yaml \
+    | kubectl --context "${CONTEXT}" apply -f -
+fi
 
 echo "==> pods"
 kubectl --context "${CONTEXT}" -n "${NAMESPACE}" get pods

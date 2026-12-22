@@ -17,6 +17,7 @@ from .chaos.backends import (
     BackendError,
     DockerRestarter,
     FileFlagStore,
+    KubectlChaosMesh,
     KubectlFlagStore,
     KubectlPodWatcher,
     KubectlRestarter,
@@ -59,18 +60,19 @@ def build(args: argparse.Namespace) -> Orchestrator:
         store = KubectlFlagStore(namespace=env["namespace"], context=env.get("kube_context"))
         restarter = KubectlRestarter(namespace=env["namespace"], context=env.get("kube_context"))
         pods = KubectlPodWatcher(namespace=env["namespace"], context=env.get("kube_context"))
+        chaos = KubectlChaosMesh(target_namespace=env["namespace"], context=env.get("kube_context"))
     else:
         flag_file = Path(args.flag_file or env["flag_file"])
         if not flag_file.is_absolute():
             flag_file = (args.envs.parent.parent / flag_file).resolve()
-        store, restarter, pods = FileFlagStore(flag_file), DockerRestarter(), None
+        store, restarter, pods, chaos = FileFlagStore(flag_file), DockerRestarter(), None, None
     verifier = None if args.no_verify else OfrepVerifier(env["ofrep_url"])
     health = None if args.skip_health else PrometheusHealthChecker(env["prom_url"], SloConfig.load(args.slo))
     settings = Settings(env=env["name"], is_kubernetes=env["kind"] == "kubernetes",
                         recovery_timeout_s=args.recovery_timeout, allow_multi=args.allow_multi,
                         no_effect_retries=getattr(args, "retries", 1))
     return Orchestrator(store, catalog, GroundTruthLog(args.labels), verifier=verifier, health=health,
-                        restarter=restarter, settings=settings, pods=pods)
+                        restarter=restarter, settings=settings, pods=pods, chaos=chaos)
 
 
 # --------------------------------------------------------------------------- commands

@@ -59,6 +59,10 @@ jobs:
             kubectl --context "$CTX" -n otel-demo logs "$p" --all-containers --tail=300 >"$D/logs-$p.txt" 2>&1 || true
           done
           kubectl --context "$CTX" -n otel-demo logs deploy/flagd --all-containers --tail=300 >"$D/logs-flagd.txt" 2>&1 || true
+          kubectl --context "$CTX" -n nightshift-chaos get networkchaos,stresschaos,podchaos -o yaml >"$D/chaos-objects.yaml" 2>&1 || true
+          kubectl --context "$CTX" -n chaos-mesh get pods -o wide >"$D/chaos-mesh-pods.txt" 2>&1 || true
+          kubectl --context "$CTX" -n chaos-mesh logs -l app.kubernetes.io/component=controller-manager --tail=400 >"$D/logs-chaos-controller.txt" 2>&1 || true
+          kubectl --context "$CTX" -n chaos-mesh logs -l app.kubernetes.io/component=chaos-daemon --tail=400 >"$D/logs-chaos-daemon.txt" 2>&1 || true
           free -h >"$D/free.txt"; df -h / >"$D/df.txt"
           # Span-metric totals for the whole run, through the API server proxy (port-forwards are gone by now).
           prom() {  # name promql

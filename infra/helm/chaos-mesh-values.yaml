@@ -1,0 +1,17 @@
+# Chaos Mesh for NightShift's Kubernetes-native faults (chart pinned in infra/scripts/up.sh and VERSIONS.md).
+# k3d nodes are k3s, so chaos-daemon talks to k3s's own containerd socket.
+chaosDaemon:
+  runtime: containerd
+  socketPath: /run/k3s/containerd/containerd.sock
+  resources:
+    requests: { cpu: 25m, memory: 64Mi }
+    limits: { memory: 256Mi }
+controllerManager:
+  replicaCount: 1               # one small cluster; three replicas only cost RAM
+  resources:
+    requests: { cpu: 25m, memory: 64Mi }
+    limits: { memory: 256Mi }
+dashboard:
+  create: false                 # experiments are driven by the orchestrator, not a UI
+dnsServer:
+  create: false

@@ -1,4 +1,5 @@
-"""I/O adapters for the orchestrator: where the flag file lives, how flagd is checked, how pods restart.
+"""I/O adapters for the orchestrator: where the flag file lives, how flagd is checked, how Chaos Mesh experiments
+are applied, how pods restart.
 
 Each adapter has a small Protocol so the orchestrator can be tested with in-memory fakes.
 """
@@ -132,6 +133,90 @@ class OfrepVerifier:
         if variant is None:
             raise BackendError(f"OFREP response for {flag} has no variant: {data}")
         return variant
+
+
+# --------------------------------------------------------------------------- Chaos Mesh
+
+
+class ChaosInjector(Protocol):
+    def apply(self, fault: Any, variant: str) -> dict[str, Any]: ...
+    def delete(self, fault: Any) -> None: ...
+    def injected(self, fault: Any) -> bool: ...
+    def exists(self, fault: Any) -> bool: ...
+    def active(self) -> dict[str, str]: ...
+    def describe(self) -> str: ...
+
+
+CHAOS_KINDS = ("networkchaos", "stresschaos", "podchaos")
+
+
+def chaos_name(fault_name: str) -> str:
+    """A Kubernetes object name for a fault: netDelay@product-catalog -> nightshift-netdelay-product-catalog."""
+    slug = "".join(c if c.isalnum() else "-" for c in fault_name.lower()).strip("-")
+    return f"nightshift-{slug}"[:63]
+
+
+class KubectlChaosMesh:
+    """Chaos Mesh experiments through kubectl. They live in their own namespace (so their events never reach the
+    target namespace, which the recorder exports) and select the target service's pods by label."""
+
+    def __init__(self, target_namespace: str, namespace: str = "nightshift-chaos", kubectl: str = "kubectl",
+                 context: str | None = None, timeout_s: int = 60):
+        self.target_namespace, self.namespace = target_namespace, namespace
+        self.kubectl, self.context, self.timeout_s = kubectl, context, timeout_s
+
+    def _run(self, *args: str, stdin: str | None = None, ok_missing: bool = False) -> str:
+        cmd = [self.kubectl] + (["--context", self.context] if self.context else []) + ["-n", self.namespace, *args]
+        try:
+            proc = subprocess.run(cmd, input=stdin, capture_output=True, text=True, check=False,
+                                  timeout=self.timeout_s + 30, encoding="utf-8")
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise BackendError(f"kubectl {' '.join(args[:2])} failed: {exc}") from exc
+        if proc.returncode != 0:
+            if ok_missing and "NotFound" in proc.stderr:
+                return ""
+            raise BackendError(f"kubectl {' '.join(args[:3])} exited {proc.returncode}: {proc.stderr.strip()}")
+        return proc.stdout
+
+    def apply(self, fault: Any, variant: str) -> dict[str, Any]:
+        manifest = fault.chaos_manifest(variant, chaos_name(fault.flag), self.namespace, self.target_namespace)
+        self._run("apply", "-f", "-", stdin=json.dumps(manifest))
+        return manifest
+
+    def _get(self, fault: Any) -> dict[str, Any] | None:
+        out = self._run("get", fault.chaos_kind.lower(), chaos_name(fault.flag), "-o", "json", ok_missing=True)
+        return json.loads(out) if out.strip() else None
+
+    def injected(self, fault: Any) -> bool:
+        """True once Chaos Mesh reports the experiment injected into every selected pod."""
+        obj = self._get(fault)
+        conds = ((obj or {}).get("status") or {}).get("conditions") or []
+        return any(c.get("type") == "AllInjected" and c.get("status") == "True" for c in conds)
+
+    def exists(self, fault: Any) -> bool:
+        return self._get(fault) is not None
+
+    def delete(self, fault: Any) -> None:
+        self._run("delete", fault.chaos_kind.lower(), chaos_name(fault.flag), "--ignore-not-found",
+                  "--wait=true", f"--timeout={self.timeout_s}s")
+
+    def active(self) -> dict[str, str]:
+        try:
+            out = self._run("get", ",".join(CHAOS_KINDS), "-l", "app.kubernetes.io/managed-by=nightshift",
+                            "-o", "json")
+        except BackendError as exc:
+            if "resource type" in str(exc):   # Chaos Mesh not installed: no experiment can be running
+                return {}
+            raise
+        found = {}
+        for obj in json.loads(out or "{}").get("items", []):
+            ann = obj["metadata"].get("annotations") or {}
+            if "nightshift/fault" in ann:
+                found[ann["nightshift/fault"]] = ann.get("nightshift/variant", "?")
+        return found
+
+    def describe(self) -> str:
+        return f"chaos-mesh:{self.namespace}->{self.target_namespace}"
 
 
 # --------------------------------------------------------------------------- restarts

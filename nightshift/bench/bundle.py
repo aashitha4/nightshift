@@ -33,7 +33,9 @@ SCHEMAS = {
 # Services whose telemetry describes the fault injection itself rather than its effect.
 HIDDEN_SERVICES = {"flagd", "flagd-ui"}
 # Any text containing one of these points at the injection mechanism (flag provider, flag evaluations).
-_HIDDEN_TEXT = re.compile(r"flagd|feature_flag|openfeature|ofrep", re.I)
+# The same for Chaos Mesh, the other injector.
+_HIDDEN_TEXT = re.compile(r"flagd|feature_flag|openfeature|ofrep|chaos-mesh|chaos-daemon|chaosmesh|networkchaos|"
+                          r"stresschaos|podchaos|nightshift-chaos", re.I)
 
 
 def mentions_injection(s: Any) -> bool:

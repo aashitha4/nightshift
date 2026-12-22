@@ -41,6 +41,9 @@ MECHANISM_HINTS = {
     "agent_runaway_loop": "an AI assistant loops, calling tools again and again",
     "llm_provider_latency": "the LLM provider behind a service is slow",
     "client_side_slowdown": "the browser or client is slow; servers look fine",
+    "network_latency": "the network to and from one service is slow; every call it serves or makes takes longer",
+    "packet_loss": "the network of one service drops packets; its calls retry, time out and fail",
+    "memory_pressure": "a container is pushed past its memory limit; it is OOM-killed and restarts",
 }
 
 SYSTEM = (

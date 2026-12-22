@@ -16,7 +16,7 @@ from nightshift.chaos.flags import (
 
 def test_catalog_matches_pinned_demo_config_exactly(catalog, demo_config):
     assert catalog.validate_against(demo_config) == []
-    assert len(catalog.faults) == 22
+    assert sum(f.kind == "flag" for f in catalog) == 22
 
 
 def test_catalog_detects_drift(catalog, demo_config):
