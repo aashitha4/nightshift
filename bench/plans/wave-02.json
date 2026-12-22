@@ -1,0 +1,1448 @@
+{
+ "wave": 2,
+ "seed": null,
+ "catalog_commit": "b71e0ab",
+ "size": 240,
+ "items": [
+  {
+   "episode_id": "w02-0000",
+   "flag": "kafkaConsumerDead",
+   "variant": "on",
+   "hold_s": 320
+  },
+  {
+   "episode_id": "w02-0001",
+   "flag": "valkeyMemoryPressure",
+   "variant": "on",
+   "hold_s": 434
+  },
+  {
+   "episode_id": "w02-0002",
+   "flag": "emailMemoryLeak",
+   "variant": "1000x",
+   "hold_s": 448
+  },
+  {
+   "episode_id": "w02-0003",
+   "flag": "productCatalogFailure",
+   "variant": "on",
+   "hold_s": 467
+  },
+  {
+   "episode_id": "w02-0004",
+   "flag": "recommendationCacheFailure",
+   "variant": "on",
+   "hold_s": 476
+  },
+  {
+   "episode_id": "w02-0005",
+   "flag": "netLoss@currency",
+   "variant": "30%",
+   "hold_s": 412
+  },
+  {
+   "episode_id": "w02-0006",
+   "flag": "kafkaQueueProblems",
+   "variant": "1sec",
+   "hold_s": 459
+  },
+  {
+   "episode_id": "w02-0007",
+   "flag": "netDelay@shipping",
+   "variant": "300ms",
+   "hold_s": 374
+  },
+  {
+   "episode_id": "w02-0008",
+   "flag": "netLoss@product-catalog",
+   "variant": "30%",
+   "hold_s": 479
+  },
+  {
+   "episode_id": "w02-0009",
+   "flag": "memStress@checkout",
+   "variant": "512MB",
+   "hold_s": 318
+  },
+  {
+   "episode_id": "w02-0010",
+   "flag": "failedReadinessProbe",
+   "variant": "on",
+   "hold_s": 325
+  },
+  {
+   "episode_id": "w02-0011",
+   "flag": "adFailure",
+   "variant": "on",
+   "hold_s": 409
+  },
+  {
+   "episode_id": "w02-0012",
+   "flag": "memStress@product-catalog",
+   "variant": "512MB",
+   "hold_s": 322
+  },
+  {
+   "episode_id": "w02-0013",
+   "flag": "netDelay@cart",
+   "variant": "300ms",
+   "hold_s": 465
+  },
+  {
+   "episode_id": "w02-0014",
+   "flag": "aiSlowResponse",
+   "variant": "5sec",
+   "hold_s": 317
+  },
+  {
+   "episode_id": "w02-0015",
+   "flag": "adHighCpu",
+   "variant": "on",
+   "hold_s": 400
+  },
+  {
+   "episode_id": "w02-0016",
+   "flag": "productCatalogLockContention",
+   "variant": "on",
+   "hold_s": 380
+  },
+  {
+   "episode_id": "w02-0017",
+   "flag": "adManualGc",
+   "variant": "on",
+   "hold_s": 455
+  },
+  {
+   "episode_id": "w02-0018",
+   "flag": "paymentFailure",
+   "variant": "10%",
+   "hold_s": 339
+  },
+  {
+   "episode_id": "w02-0019",
+   "flag": "netDelay@currency",
+   "variant": "300ms",
+   "hold_s": 453
+  },
+  {
+   "episode_id": "w02-0020",
+   "flag": "intlShippingSlowdown",
+   "variant": "5sec",
+   "hold_s": 406
+  },
+  {
+   "episode_id": "w02-0021",
+   "flag": "paymentUnreachable",
+   "variant": "on",
+   "hold_s": 317
+  },
+  {
+   "episode_id": "w02-0022",
+   "flag": "cartFailure",
+   "variant": "50%",
+   "hold_s": 426
+  },
+  {
+   "episode_id": "w02-0023",
+   "flag": "imageSlowLoad",
+   "variant": "5sec",
+   "hold_s": 321
+  },
+  {
+   "episode_id": "w02-0024",
+   "flag": "memStress@recommendation",
+   "variant": "512MB",
+   "hold_s": 434
+  },
+  {
+   "episode_id": "w02-0025",
+   "flag": "netLoss@payment",
+   "variant": "30%",
+   "hold_s": 440
+  },
+  {
+   "episode_id": "w02-0026",
+   "flag": "netDelay@product-catalog",
+   "variant": "300ms",
+   "hold_s": 345
+  },
+  {
+   "episode_id": "w02-0027",
+   "flag": "kafkaConsumerDead",
+   "variant": "on",
+   "hold_s": 310
+  },
+  {
+   "episode_id": "w02-0028",
+   "flag": "valkeyMemoryPressure",
+   "variant": "on",
+   "hold_s": 324
+  },
+  {
+   "episode_id": "w02-0029",
+   "flag": "emailMemoryLeak",
+   "variant": "10000x",
+   "hold_s": 321
+  },
+  {
+   "episode_id": "w02-0030",
+   "flag": "productCatalogFailure",
+   "variant": "on",
+   "hold_s": 409
+  },
+  {
+   "episode_id": "w02-0031",
+   "flag": "recommendationCacheFailure",
+   "variant": "on",
+   "hold_s": 316
+  },
+  {
+   "episode_id": "w02-0032",
+   "flag": "netLoss@currency",
+   "variant": "60%",
+   "hold_s": 423
+  },
+  {
+   "episode_id": "w02-0033",
+   "flag": "kafkaQueueProblems",
+   "variant": "3sec",
+   "hold_s": 312
+  },
+  {
+   "episode_id": "w02-0034",
+   "flag": "netDelay@shipping",
+   "variant": "1s",
+   "hold_s": 426
+  },
+  {
+   "episode_id": "w02-0035",
+   "flag": "netLoss@product-catalog",
+   "variant": "60%",
+   "hold_s": 368
+  },
+  {
+   "episode_id": "w02-0036",
+   "flag": "memStress@checkout",
+   "variant": "512MB",
+   "hold_s": 306
+  },
+  {
+   "episode_id": "w02-0037",
+   "flag": "failedReadinessProbe",
+   "variant": "on",
+   "hold_s": 315
+  },
+  {
+   "episode_id": "w02-0038",
+   "flag": "adFailure",
+   "variant": "on",
+   "hold_s": 353
+  },
+  {
+   "episode_id": "w02-0039",
+   "flag": "memStress@product-catalog",
+   "variant": "512MB",
+   "hold_s": 346
+  },
+  {
+   "episode_id": "w02-0040",
+   "flag": "netDelay@cart",
+   "variant": "1s",
+   "hold_s": 328
+  },
+  {
+   "episode_id": "w02-0041",
+   "flag": "aiSlowResponse",
+   "variant": "10sec",
+   "hold_s": 448
+  },
+  {
+   "episode_id": "w02-0042",
+   "flag": "adHighCpu",
+   "variant": "on",
+   "hold_s": 323
+  },
+  {
+   "episode_id": "w02-0043",
+   "flag": "productCatalogLockContention",
+   "variant": "on",
+   "hold_s": 321
+  },
+  {
+   "episode_id": "w02-0044",
+   "flag": "adManualGc",
+   "variant": "on",
+   "hold_s": 360
+  },
+  {
+   "episode_id": "w02-0045",
+   "flag": "paymentFailure",
+   "variant": "50%",
+   "hold_s": 302
+  },
+  {
+   "episode_id": "w02-0046",
+   "flag": "netDelay@currency",
+   "variant": "1s",
+   "hold_s": 360
+  },
+  {
+   "episode_id": "w02-0047",
+   "flag": "intlShippingSlowdown",
+   "variant": "10sec",
+   "hold_s": 312
+  },
+  {
+   "episode_id": "w02-0048",
+   "flag": "paymentUnreachable",
+   "variant": "on",
+   "hold_s": 359
+  },
+  {
+   "episode_id": "w02-0049",
+   "flag": "cartFailure",
+   "variant": "100%",
+   "hold_s": 427
+  },
+  {
+   "episode_id": "w02-0050",
+   "flag": "imageSlowLoad",
+   "variant": "10sec",
+   "hold_s": 383
+  },
+  {
+   "episode_id": "w02-0051",
+   "flag": "memStress@recommendation",
+   "variant": "512MB",
+   "hold_s": 462
+  },
+  {
+   "episode_id": "w02-0052",
+   "flag": "netLoss@payment",
+   "variant": "60%",
+   "hold_s": 401
+  },
+  {
+   "episode_id": "w02-0053",
+   "flag": "netDelay@product-catalog",
+   "variant": "1s",
+   "hold_s": 420
+  },
+  {
+   "episode_id": "w02-0054",
+   "flag": "kafkaConsumerDead",
+   "variant": "on",
+   "hold_s": 340
+  },
+  {
+   "episode_id": "w02-0055",
+   "flag": "valkeyMemoryPressure",
+   "variant": "on",
+   "hold_s": 372
+  },
+  {
+   "episode_id": "w02-0056",
+   "flag": "emailMemoryLeak",
+   "variant": "1000x",
+   "hold_s": 350
+  },
+  {
+   "episode_id": "w02-0057",
+   "flag": "productCatalogFailure",
+   "variant": "on",
+   "hold_s": 400
+  },
+  {
+   "episode_id": "w02-0058",
+   "flag": "recommendationCacheFailure",
+   "variant": "on",
+   "hold_s": 436
+  },
+  {
+   "episode_id": "w02-0059",
+   "flag": "netLoss@currency",
+   "variant": "30%",
+   "hold_s": 306
+  },
+  {
+   "episode_id": "w02-0060",
+   "flag": "kafkaQueueProblems",
+   "variant": "5sec",
+   "hold_s": 454
+  },
+  {
+   "episode_id": "w02-0061",
+   "flag": "netDelay@shipping",
+   "variant": "300ms",
+   "hold_s": 410
+  },
+  {
+   "episode_id": "w02-0062",
+   "flag": "netLoss@product-catalog",
+   "variant": "30%",
+   "hold_s": 338
+  },
+  {
+   "episode_id": "w02-0063",
+   "flag": "memStress@checkout",
+   "variant": "512MB",
+   "hold_s": 310
+  },
+  {
+   "episode_id": "w02-0064",
+   "flag": "failedReadinessProbe",
+   "variant": "on",
+   "hold_s": 322
+  },
+  {
+   "episode_id": "w02-0065",
+   "flag": "adFailure",
+   "variant": "on",
+   "hold_s": 370
+  },
+  {
+   "episode_id": "w02-0066",
+   "flag": "memStress@product-catalog",
+   "variant": "512MB",
+   "hold_s": 447
+  },
+  {
+   "episode_id": "w02-0067",
+   "flag": "netDelay@cart",
+   "variant": "300ms",
+   "hold_s": 386
+  },
+  {
+   "episode_id": "w02-0068",
+   "flag": "aiSlowResponse",
+   "variant": "5sec",
+   "hold_s": 406
+  },
+  {
+   "episode_id": "w02-0069",
+   "flag": "adHighCpu",
+   "variant": "on",
+   "hold_s": 311
+  },
+  {
+   "episode_id": "w02-0070",
+   "flag": "productCatalogLockContention",
+   "variant": "on",
+   "hold_s": 441
+  },
+  {
+   "episode_id": "w02-0071",
+   "flag": "adManualGc",
+   "variant": "on",
+   "hold_s": 396
+  },
+  {
+   "episode_id": "w02-0072",
+   "flag": "paymentFailure",
+   "variant": "100%",
+   "hold_s": 385
+  },
+  {
+   "episode_id": "w02-0073",
+   "flag": "netDelay@currency",
+   "variant": "300ms",
+   "hold_s": 309
+  },
+  {
+   "episode_id": "w02-0074",
+   "flag": "intlShippingSlowdown",
+   "variant": "5sec",
+   "hold_s": 329
+  },
+  {
+   "episode_id": "w02-0075",
+   "flag": "paymentUnreachable",
+   "variant": "on",
+   "hold_s": 388
+  },
+  {
+   "episode_id": "w02-0076",
+   "flag": "cartFailure",
+   "variant": "50%",
+   "hold_s": 431
+  },
+  {
+   "episode_id": "w02-0077",
+   "flag": "imageSlowLoad",
+   "variant": "5sec",
+   "hold_s": 408
+  },
+  {
+   "episode_id": "w02-0078",
+   "flag": "memStress@recommendation",
+   "variant": "512MB",
+   "hold_s": 321
+  },
+  {
+   "episode_id": "w02-0079",
+   "flag": "netLoss@payment",
+   "variant": "30%",
+   "hold_s": 408
+  },
+  {
+   "episode_id": "w02-0080",
+   "flag": "netDelay@product-catalog",
+   "variant": "300ms",
+   "hold_s": 333
+  },
+  {
+   "episode_id": "w02-0081",
+   "flag": "kafkaConsumerDead",
+   "variant": "on",
+   "hold_s": 452
+  },
+  {
+   "episode_id": "w02-0082",
+   "flag": "valkeyMemoryPressure",
+   "variant": "on",
+   "hold_s": 464
+  },
+  {
+   "episode_id": "w02-0083",
+   "flag": "emailMemoryLeak",
+   "variant": "10000x",
+   "hold_s": 325
+  },
+  {
+   "episode_id": "w02-0084",
+   "flag": "productCatalogFailure",
+   "variant": "on",
+   "hold_s": 465
+  },
+  {
+   "episode_id": "w02-0085",
+   "flag": "recommendationCacheFailure",
+   "variant": "on",
+   "hold_s": 467
+  },
+  {
+   "episode_id": "w02-0086",
+   "flag": "netLoss@currency",
+   "variant": "60%",
+   "hold_s": 450
+  },
+  {
+   "episode_id": "w02-0087",
+   "flag": "kafkaQueueProblems",
+   "variant": "1sec",
+   "hold_s": 377
+  },
+  {
+   "episode_id": "w02-0088",
+   "flag": "netDelay@shipping",
+   "variant": "1s",
+   "hold_s": 323
+  },
+  {
+   "episode_id": "w02-0089",
+   "flag": "netLoss@product-catalog",
+   "variant": "60%",
+   "hold_s": 308
+  },
+  {
+   "episode_id": "w02-0090",
+   "flag": "memStress@checkout",
+   "variant": "512MB",
+   "hold_s": 349
+  },
+  {
+   "episode_id": "w02-0091",
+   "flag": "failedReadinessProbe",
+   "variant": "on",
+   "hold_s": 447
+  },
+  {
+   "episode_id": "w02-0092",
+   "flag": "adFailure",
+   "variant": "on",
+   "hold_s": 397
+  },
+  {
+   "episode_id": "w02-0093",
+   "flag": "memStress@product-catalog",
+   "variant": "512MB",
+   "hold_s": 410
+  },
+  {
+   "episode_id": "w02-0094",
+   "flag": "netDelay@cart",
+   "variant": "1s",
+   "hold_s": 374
+  },
+  {
+   "episode_id": "w02-0095",
+   "flag": "aiSlowResponse",
+   "variant": "10sec",
+   "hold_s": 476
+  },
+  {
+   "episode_id": "w02-0096",
+   "flag": "adHighCpu",
+   "variant": "on",
+   "hold_s": 367
+  },
+  {
+   "episode_id": "w02-0097",
+   "flag": "productCatalogLockContention",
+   "variant": "on",
+   "hold_s": 480
+  },
+  {
+   "episode_id": "w02-0098",
+   "flag": "adManualGc",
+   "variant": "on",
+   "hold_s": 463
+  },
+  {
+   "episode_id": "w02-0099",
+   "flag": "paymentFailure",
+   "variant": "10%",
+   "hold_s": 377
+  },
+  {
+   "episode_id": "w02-0100",
+   "flag": "netDelay@currency",
+   "variant": "1s",
+   "hold_s": 461
+  },
+  {
+   "episode_id": "w02-0101",
+   "flag": "intlShippingSlowdown",
+   "variant": "10sec",
+   "hold_s": 416
+  },
+  {
+   "episode_id": "w02-0102",
+   "flag": "paymentUnreachable",
+   "variant": "on",
+   "hold_s": 363
+  },
+  {
+   "episode_id": "w02-0103",
+   "flag": "cartFailure",
+   "variant": "100%",
+   "hold_s": 471
+  },
+  {
+   "episode_id": "w02-0104",
+   "flag": "imageSlowLoad",
+   "variant": "10sec",
+   "hold_s": 357
+  },
+  {
+   "episode_id": "w02-0105",
+   "flag": "memStress@recommendation",
+   "variant": "512MB",
+   "hold_s": 366
+  },
+  {
+   "episode_id": "w02-0106",
+   "flag": "netLoss@payment",
+   "variant": "60%",
+   "hold_s": 335
+  },
+  {
+   "episode_id": "w02-0107",
+   "flag": "netDelay@product-catalog",
+   "variant": "1s",
+   "hold_s": 304
+  },
+  {
+   "episode_id": "w02-0108",
+   "flag": "kafkaConsumerDead",
+   "variant": "on",
+   "hold_s": 402
+  },
+  {
+   "episode_id": "w02-0109",
+   "flag": "valkeyMemoryPressure",
+   "variant": "on",
+   "hold_s": 478
+  },
+  {
+   "episode_id": "w02-0110",
+   "flag": "emailMemoryLeak",
+   "variant": "1000x",
+   "hold_s": 366
+  },
+  {
+   "episode_id": "w02-0111",
+   "flag": "productCatalogFailure",
+   "variant": "on",
+   "hold_s": 321
+  },
+  {
+   "episode_id": "w02-0112",
+   "flag": "recommendationCacheFailure",
+   "variant": "on",
+   "hold_s": 471
+  },
+  {
+   "episode_id": "w02-0113",
+   "flag": "netLoss@currency",
+   "variant": "30%",
+   "hold_s": 463
+  },
+  {
+   "episode_id": "w02-0114",
+   "flag": "kafkaQueueProblems",
+   "variant": "3sec",
+   "hold_s": 380
+  },
+  {
+   "episode_id": "w02-0115",
+   "flag": "netDelay@shipping",
+   "variant": "300ms",
+   "hold_s": 437
+  },
+  {
+   "episode_id": "w02-0116",
+   "flag": "netLoss@product-catalog",
+   "variant": "30%",
+   "hold_s": 379
+  },
+  {
+   "episode_id": "w02-0117",
+   "flag": "memStress@checkout",
+   "variant": "512MB",
+   "hold_s": 397
+  },
+  {
+   "episode_id": "w02-0118",
+   "flag": "failedReadinessProbe",
+   "variant": "on",
+   "hold_s": 474
+  },
+  {
+   "episode_id": "w02-0119",
+   "flag": "adFailure",
+   "variant": "on",
+   "hold_s": 414
+  },
+  {
+   "episode_id": "w02-0120",
+   "flag": "memStress@product-catalog",
+   "variant": "512MB",
+   "hold_s": 458
+  },
+  {
+   "episode_id": "w02-0121",
+   "flag": "netDelay@cart",
+   "variant": "300ms",
+   "hold_s": 307
+  },
+  {
+   "episode_id": "w02-0122",
+   "flag": "aiSlowResponse",
+   "variant": "5sec",
+   "hold_s": 469
+  },
+  {
+   "episode_id": "w02-0123",
+   "flag": "adHighCpu",
+   "variant": "on",
+   "hold_s": 387
+  },
+  {
+   "episode_id": "w02-0124",
+   "flag": "productCatalogLockContention",
+   "variant": "on",
+   "hold_s": 382
+  },
+  {
+   "episode_id": "w02-0125",
+   "flag": "adManualGc",
+   "variant": "on",
+   "hold_s": 357
+  },
+  {
+   "episode_id": "w02-0126",
+   "flag": "paymentFailure",
+   "variant": "50%",
+   "hold_s": 421
+  },
+  {
+   "episode_id": "w02-0127",
+   "flag": "netDelay@currency",
+   "variant": "300ms",
+   "hold_s": 320
+  },
+  {
+   "episode_id": "w02-0128",
+   "flag": "intlShippingSlowdown",
+   "variant": "5sec",
+   "hold_s": 380
+  },
+  {
+   "episode_id": "w02-0129",
+   "flag": "paymentUnreachable",
+   "variant": "on",
+   "hold_s": 436
+  },
+  {
+   "episode_id": "w02-0130",
+   "flag": "cartFailure",
+   "variant": "50%",
+   "hold_s": 322
+  },
+  {
+   "episode_id": "w02-0131",
+   "flag": "imageSlowLoad",
+   "variant": "5sec",
+   "hold_s": 359
+  },
+  {
+   "episode_id": "w02-0132",
+   "flag": "memStress@recommendation",
+   "variant": "512MB",
+   "hold_s": 343
+  },
+  {
+   "episode_id": "w02-0133",
+   "flag": "netLoss@payment",
+   "variant": "30%",
+   "hold_s": 455
+  },
+  {
+   "episode_id": "w02-0134",
+   "flag": "netDelay@product-catalog",
+   "variant": "300ms",
+   "hold_s": 326
+  },
+  {
+   "episode_id": "w02-0135",
+   "flag": "kafkaConsumerDead",
+   "variant": "on",
+   "hold_s": 345
+  },
+  {
+   "episode_id": "w02-0136",
+   "flag": "valkeyMemoryPressure",
+   "variant": "on",
+   "hold_s": 389
+  },
+  {
+   "episode_id": "w02-0137",
+   "flag": "emailMemoryLeak",
+   "variant": "10000x",
+   "hold_s": 401
+  },
+  {
+   "episode_id": "w02-0138",
+   "flag": "productCatalogFailure",
+   "variant": "on",
+   "hold_s": 368
+  },
+  {
+   "episode_id": "w02-0139",
+   "flag": "recommendationCacheFailure",
+   "variant": "on",
+   "hold_s": 366
+  },
+  {
+   "episode_id": "w02-0140",
+   "flag": "netLoss@currency",
+   "variant": "60%",
+   "hold_s": 343
+  },
+  {
+   "episode_id": "w02-0141",
+   "flag": "kafkaQueueProblems",
+   "variant": "5sec",
+   "hold_s": 306
+  },
+  {
+   "episode_id": "w02-0142",
+   "flag": "netDelay@shipping",
+   "variant": "1s",
+   "hold_s": 453
+  },
+  {
+   "episode_id": "w02-0143",
+   "flag": "netLoss@product-catalog",
+   "variant": "60%",
+   "hold_s": 479
+  },
+  {
+   "episode_id": "w02-0144",
+   "flag": "memStress@checkout",
+   "variant": "512MB",
+   "hold_s": 411
+  },
+  {
+   "episode_id": "w02-0145",
+   "flag": "failedReadinessProbe",
+   "variant": "on",
+   "hold_s": 330
+  },
+  {
+   "episode_id": "w02-0146",
+   "flag": "adFailure",
+   "variant": "on",
+   "hold_s": 471
+  },
+  {
+   "episode_id": "w02-0147",
+   "flag": "memStress@product-catalog",
+   "variant": "512MB",
+   "hold_s": 375
+  },
+  {
+   "episode_id": "w02-0148",
+   "flag": "netDelay@cart",
+   "variant": "1s",
+   "hold_s": 354
+  },
+  {
+   "episode_id": "w02-0149",
+   "flag": "aiSlowResponse",
+   "variant": "10sec",
+   "hold_s": 322
+  },
+  {
+   "episode_id": "w02-0150",
+   "flag": "adHighCpu",
+   "variant": "on",
+   "hold_s": 434
+  },
+  {
+   "episode_id": "w02-0151",
+   "flag": "productCatalogLockContention",
+   "variant": "on",
+   "hold_s": 308
+  },
+  {
+   "episode_id": "w02-0152",
+   "flag": "adManualGc",
+   "variant": "on",
+   "hold_s": 325
+  },
+  {
+   "episode_id": "w02-0153",
+   "flag": "paymentFailure",
+   "variant": "100%",
+   "hold_s": 333
+  },
+  {
+   "episode_id": "w02-0154",
+   "flag": "netDelay@currency",
+   "variant": "1s",
+   "hold_s": 360
+  },
+  {
+   "episode_id": "w02-0155",
+   "flag": "intlShippingSlowdown",
+   "variant": "10sec",
+   "hold_s": 381
+  },
+  {
+   "episode_id": "w02-0156",
+   "flag": "paymentUnreachable",
+   "variant": "on",
+   "hold_s": 401
+  },
+  {
+   "episode_id": "w02-0157",
+   "flag": "cartFailure",
+   "variant": "100%",
+   "hold_s": 463
+  },
+  {
+   "episode_id": "w02-0158",
+   "flag": "imageSlowLoad",
+   "variant": "10sec",
+   "hold_s": 444
+  },
+  {
+   "episode_id": "w02-0159",
+   "flag": "memStress@recommendation",
+   "variant": "512MB",
+   "hold_s": 368
+  },
+  {
+   "episode_id": "w02-0160",
+   "flag": "netLoss@payment",
+   "variant": "60%",
+   "hold_s": 406
+  },
+  {
+   "episode_id": "w02-0161",
+   "flag": "netDelay@product-catalog",
+   "variant": "1s",
+   "hold_s": 362
+  },
+  {
+   "episode_id": "w02-0162",
+   "flag": "kafkaConsumerDead",
+   "variant": "on",
+   "hold_s": 447
+  },
+  {
+   "episode_id": "w02-0163",
+   "flag": "valkeyMemoryPressure",
+   "variant": "on",
+   "hold_s": 411
+  },
+  {
+   "episode_id": "w02-0164",
+   "flag": "emailMemoryLeak",
+   "variant": "1000x",
+   "hold_s": 418
+  },
+  {
+   "episode_id": "w02-0165",
+   "flag": "productCatalogFailure",
+   "variant": "on",
+   "hold_s": 300
+  },
+  {
+   "episode_id": "w02-0166",
+   "flag": "recommendationCacheFailure",
+   "variant": "on",
+   "hold_s": 387
+  },
+  {
+   "episode_id": "w02-0167",
+   "flag": "netLoss@currency",
+   "variant": "30%",
+   "hold_s": 474
+  },
+  {
+   "episode_id": "w02-0168",
+   "flag": "kafkaQueueProblems",
+   "variant": "1sec",
+   "hold_s": 447
+  },
+  {
+   "episode_id": "w02-0169",
+   "flag": "netDelay@shipping",
+   "variant": "300ms",
+   "hold_s": 380
+  },
+  {
+   "episode_id": "w02-0170",
+   "flag": "netLoss@product-catalog",
+   "variant": "30%",
+   "hold_s": 363
+  },
+  {
+   "episode_id": "w02-0171",
+   "flag": "memStress@checkout",
+   "variant": "512MB",
+   "hold_s": 472
+  },
+  {
+   "episode_id": "w02-0172",
+   "flag": "failedReadinessProbe",
+   "variant": "on",
+   "hold_s": 437
+  },
+  {
+   "episode_id": "w02-0173",
+   "flag": "adFailure",
+   "variant": "on",
+   "hold_s": 326
+  },
+  {
+   "episode_id": "w02-0174",
+   "flag": "memStress@product-catalog",
+   "variant": "512MB",
+   "hold_s": 422
+  },
+  {
+   "episode_id": "w02-0175",
+   "flag": "netDelay@cart",
+   "variant": "300ms",
+   "hold_s": 386
+  },
+  {
+   "episode_id": "w02-0176",
+   "flag": "aiSlowResponse",
+   "variant": "5sec",
+   "hold_s": 455
+  },
+  {
+   "episode_id": "w02-0177",
+   "flag": "adHighCpu",
+   "variant": "on",
+   "hold_s": 332
+  },
+  {
+   "episode_id": "w02-0178",
+   "flag": "productCatalogLockContention",
+   "variant": "on",
+   "hold_s": 440
+  },
+  {
+   "episode_id": "w02-0179",
+   "flag": "adManualGc",
+   "variant": "on",
+   "hold_s": 448
+  },
+  {
+   "episode_id": "w02-0180",
+   "flag": "paymentFailure",
+   "variant": "10%",
+   "hold_s": 359
+  },
+  {
+   "episode_id": "w02-0181",
+   "flag": "netDelay@currency",
+   "variant": "300ms",
+   "hold_s": 409
+  },
+  {
+   "episode_id": "w02-0182",
+   "flag": "intlShippingSlowdown",
+   "variant": "5sec",
+   "hold_s": 317
+  },
+  {
+   "episode_id": "w02-0183",
+   "flag": "paymentUnreachable",
+   "variant": "on",
+   "hold_s": 418
+  },
+  {
+   "episode_id": "w02-0184",
+   "flag": "cartFailure",
+   "variant": "50%",
+   "hold_s": 404
+  },
+  {
+   "episode_id": "w02-0185",
+   "flag": "imageSlowLoad",
+   "variant": "5sec",
+   "hold_s": 343
+  },
+  {
+   "episode_id": "w02-0186",
+   "flag": "memStress@recommendation",
+   "variant": "512MB",
+   "hold_s": 352
+  },
+  {
+   "episode_id": "w02-0187",
+   "flag": "netLoss@payment",
+   "variant": "30%",
+   "hold_s": 412
+  },
+  {
+   "episode_id": "w02-0188",
+   "flag": "netDelay@product-catalog",
+   "variant": "300ms",
+   "hold_s": 417
+  },
+  {
+   "episode_id": "w02-0189",
+   "flag": "kafkaConsumerDead",
+   "variant": "on",
+   "hold_s": 332
+  },
+  {
+   "episode_id": "w02-0190",
+   "flag": "valkeyMemoryPressure",
+   "variant": "on",
+   "hold_s": 304
+  },
+  {
+   "episode_id": "w02-0191",
+   "flag": "emailMemoryLeak",
+   "variant": "10000x",
+   "hold_s": 443
+  },
+  {
+   "episode_id": "w02-0192",
+   "flag": "productCatalogFailure",
+   "variant": "on",
+   "hold_s": 381
+  },
+  {
+   "episode_id": "w02-0193",
+   "flag": "recommendationCacheFailure",
+   "variant": "on",
+   "hold_s": 450
+  },
+  {
+   "episode_id": "w02-0194",
+   "flag": "netLoss@currency",
+   "variant": "60%",
+   "hold_s": 379
+  },
+  {
+   "episode_id": "w02-0195",
+   "flag": "kafkaQueueProblems",
+   "variant": "3sec",
+   "hold_s": 343
+  },
+  {
+   "episode_id": "w02-0196",
+   "flag": "netDelay@shipping",
+   "variant": "1s",
+   "hold_s": 445
+  },
+  {
+   "episode_id": "w02-0197",
+   "flag": "netLoss@product-catalog",
+   "variant": "60%",
+   "hold_s": 403
+  },
+  {
+   "episode_id": "w02-0198",
+   "flag": "memStress@checkout",
+   "variant": "512MB",
+   "hold_s": 356
+  },
+  {
+   "episode_id": "w02-0199",
+   "flag": "failedReadinessProbe",
+   "variant": "on",
+   "hold_s": 304
+  },
+  {
+   "episode_id": "w02-0200",
+   "flag": "adFailure",
+   "variant": "on",
+   "hold_s": 300
+  },
+  {
+   "episode_id": "w02-0201",
+   "flag": "memStress@product-catalog",
+   "variant": "512MB",
+   "hold_s": 337
+  },
+  {
+   "episode_id": "w02-0202",
+   "flag": "netDelay@cart",
+   "variant": "1s",
+   "hold_s": 451
+  },
+  {
+   "episode_id": "w02-0203",
+   "flag": "aiSlowResponse",
+   "variant": "10sec",
+   "hold_s": 415
+  },
+  {
+   "episode_id": "w02-0204",
+   "flag": "adHighCpu",
+   "variant": "on",
+   "hold_s": 418
+  },
+  {
+   "episode_id": "w02-0205",
+   "flag": "productCatalogLockContention",
+   "variant": "on",
+   "hold_s": 389
+  },
+  {
+   "episode_id": "w02-0206",
+   "flag": "adManualGc",
+   "variant": "on",
+   "hold_s": 423
+  },
+  {
+   "episode_id": "w02-0207",
+   "flag": "paymentFailure",
+   "variant": "50%",
+   "hold_s": 309
+  },
+  {
+   "episode_id": "w02-0208",
+   "flag": "netDelay@currency",
+   "variant": "1s",
+   "hold_s": 413
+  },
+  {
+   "episode_id": "w02-0209",
+   "flag": "intlShippingSlowdown",
+   "variant": "10sec",
+   "hold_s": 351
+  },
+  {
+   "episode_id": "w02-0210",
+   "flag": "paymentUnreachable",
+   "variant": "on",
+   "hold_s": 316
+  },
+  {
+   "episode_id": "w02-0211",
+   "flag": "cartFailure",
+   "variant": "100%",
+   "hold_s": 474
+  },
+  {
+   "episode_id": "w02-0212",
+   "flag": "imageSlowLoad",
+   "variant": "10sec",
+   "hold_s": 405
+  },
+  {
+   "episode_id": "w02-0213",
+   "flag": "memStress@recommendation",
+   "variant": "512MB",
+   "hold_s": 393
+  },
+  {
+   "episode_id": "w02-0214",
+   "flag": "netLoss@payment",
+   "variant": "60%",
+   "hold_s": 364
+  },
+  {
+   "episode_id": "w02-0215",
+   "flag": "netDelay@product-catalog",
+   "variant": "1s",
+   "hold_s": 317
+  },
+  {
+   "episode_id": "w02-0216",
+   "flag": "kafkaConsumerDead",
+   "variant": "on",
+   "hold_s": 433
+  },
+  {
+   "episode_id": "w02-0217",
+   "flag": "valkeyMemoryPressure",
+   "variant": "on",
+   "hold_s": 370
+  },
+  {
+   "episode_id": "w02-0218",
+   "flag": "emailMemoryLeak",
+   "variant": "1000x",
+   "hold_s": 479
+  },
+  {
+   "episode_id": "w02-0219",
+   "flag": "productCatalogFailure",
+   "variant": "on",
+   "hold_s": 312
+  },
+  {
+   "episode_id": "w02-0220",
+   "flag": "recommendationCacheFailure",
+   "variant": "on",
+   "hold_s": 430
+  },
+  {
+   "episode_id": "w02-0221",
+   "flag": "netLoss@currency",
+   "variant": "30%",
+   "hold_s": 441
+  },
+  {
+   "episode_id": "w02-0222",
+   "flag": "kafkaQueueProblems",
+   "variant": "5sec",
+   "hold_s": 464
+  },
+  {
+   "episode_id": "w02-0223",
+   "flag": "netDelay@shipping",
+   "variant": "300ms",
+   "hold_s": 435
+  },
+  {
+   "episode_id": "w02-0224",
+   "flag": "netLoss@product-catalog",
+   "variant": "30%",
+   "hold_s": 408
+  },
+  {
+   "episode_id": "w02-0225",
+   "flag": "memStress@checkout",
+   "variant": "512MB",
+   "hold_s": 378
+  },
+  {
+   "episode_id": "w02-0226",
+   "flag": "failedReadinessProbe",
+   "variant": "on",
+   "hold_s": 321
+  },
+  {
+   "episode_id": "w02-0227",
+   "flag": "adFailure",
+   "variant": "on",
+   "hold_s": 466
+  },
+  {
+   "episode_id": "w02-0228",
+   "flag": "memStress@product-catalog",
+   "variant": "512MB",
+   "hold_s": 323
+  },
+  {
+   "episode_id": "w02-0229",
+   "flag": "netDelay@cart",
+   "variant": "300ms",
+   "hold_s": 370
+  },
+  {
+   "episode_id": "w02-0230",
+   "flag": "aiSlowResponse",
+   "variant": "5sec",
+   "hold_s": 377
+  },
+  {
+   "episode_id": "w02-0231",
+   "flag": "adHighCpu",
+   "variant": "on",
+   "hold_s": 315
+  },
+  {
+   "episode_id": "w02-0232",
+   "flag": "productCatalogLockContention",
+   "variant": "on",
+   "hold_s": 398
+  },
+  {
+   "episode_id": "w02-0233",
+   "flag": "adManualGc",
+   "variant": "on",
+   "hold_s": 415
+  },
+  {
+   "episode_id": "w02-0234",
+   "flag": "paymentFailure",
+   "variant": "100%",
+   "hold_s": 324
+  },
+  {
+   "episode_id": "w02-0235",
+   "flag": "netDelay@currency",
+   "variant": "300ms",
+   "hold_s": 359
+  },
+  {
+   "episode_id": "w02-0236",
+   "flag": "intlShippingSlowdown",
+   "variant": "5sec",
+   "hold_s": 469
+  },
+  {
+   "episode_id": "w02-0237",
+   "flag": "paymentUnreachable",
+   "variant": "on",
+   "hold_s": 440
+  },
+  {
+   "episode_id": "w02-0238",
+   "flag": "cartFailure",
+   "variant": "50%",
+   "hold_s": 356
+  },
+  {
+   "episode_id": "w02-0239",
+   "flag": "imageSlowLoad",
+   "variant": "5sec",
+   "hold_s": 430
+  }
+ ]
+}
