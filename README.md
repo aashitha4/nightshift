@@ -50,7 +50,7 @@ interface** · **grade outcomes, not transcripts** · **escalation is a valid an
 | What | Result |
 |---|---|
 | Live chaos cycle on a GitHub Actions runner (5 faults, 5 mechanisms) | **5/5** injected, seen, reverted and back to a clean baseline; impact visible for 5/5 ([run](https://github.com/aashitha4/nightshift/actions/runs/50247754294)) |
-| Chaos Mesh faults on the same runner (10 faults: network delay, packet loss, memory pressure) | **10/10** injected, impact visible and removed, cluster back to a clean baseline; 2 memory faults needed a second attempt because the OOM killer took the stress process instead of the service, since fixed ([run](https://github.com/aashitha4/nightshift/actions/runs/50980181136)) |
+| Chaos Mesh faults on the same runner (10 faults: network delay, packet loss, memory pressure) | **10/10** injected, impact visible and removed, cluster back to a clean baseline; memory faults on checkout and recommendation took effect only on the automatic second attempt, in both this run and a [repeat](https://github.com/aashitha4/nightshift/actions/runs/50995352822) ([run](https://github.com/aashitha4/nightshift/actions/runs/50980181136)) |
 | First bench wave | 20 planned incidents, **26 bundles**, 14 that raised an alert, 6 honestly filed as `no_effect`; 0 export errors; recording resumed cleanly after a killed job |
 | Leakage | **0** fault names or traces of the injection mechanism in any bundle or any tool output |
 | Analyzers on the 14 real incidents (replayed at the moment of the alert) | true root cause is the most anomalous service in **7/14** and in the top 3 in **13/14**; 116 citable facts |

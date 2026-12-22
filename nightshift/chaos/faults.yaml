@@ -199,3 +199,5 @@ chaos:
     notes: >-
       Pushes the container past its memory limit; the kernel OOM-kills it and it restarts. The
       stressor runs with oom_score_adj -1000, so the OOM killer takes the service, not the stressor.
+      On k3d the first stressor in a container is sometimes not charged to its memory cgroup and
+      nothing happens; that episode ends no_effect and the recorder's retry takes effect.
