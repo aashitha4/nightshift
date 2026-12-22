@@ -42,14 +42,30 @@ def load_runs(runs: Path) -> list[dict[str, Any]]:
     return [json.loads(p.read_text()) for p in sorted(runs.glob("*/*/trial-*.json"))]
 
 
-def load_labels(labels: Path) -> dict[str, dict[str, Any]]:
+def load_labels(labels: Path, splits: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Labels by episode; with a frozen split file, each also carries its split and test subset."""
     out = {}
     for p in sorted(labels.glob("*.json")):
         d = json.loads(p.read_text())
+        if "episode_id" not in d:      # coverage.json and other files that sit beside the labels
+            continue
         out[d["episode_id"]] = {"service": d["root_cause_service"], "mechanism": d["mechanism"],
                                 "family": d.get("family") or d["mechanism"],
                                 "affected": d.get("affected_services", [])}
+    if splits is not None and splits.exists():
+        for ep, s in json.loads(splits.read_text())["episodes"].items():
+            if ep in out:
+                out[ep].update(split=s["split"], subset=s["subset"])
     return out
+
+
+def split_groups(label: dict[str, Any]) -> list[str]:
+    if "split" not in label:
+        return []
+    return [label["split"]] + ([f"test/{label['subset']}"] if label["split"] == "test" else [])
+
+
+SPLIT_ORDER = ("train", "validation", "test", "test/seen", "test/unseen_fault", "test/unseen_family")
 
 
 def score(run: dict[str, Any], label: dict[str, Any]) -> dict[str, Any]:
@@ -99,12 +115,13 @@ def grade(runs: list[dict[str, Any]], labels: dict[str, dict[str, Any]]) -> dict
             "wall_p50_s": percentile([r["wall_s"] for r in rs], 0.5),
             "wall_p95_s": percentile([r["wall_s"] for r in rs], 0.95),
             "fallbacks": sum(1 for r in rs if r.get("fallback")),
+            "by_split": by_split(rs, labels),
         }
     episodes = []
     for ep in sorted({r["episode"] for rs in by_sys.values() for r in rs}):
         lab = labels[ep]
         row: dict[str, Any] = {"episode": ep, "truth": {"service": lab["service"], "mechanism": lab["mechanism"]},
-                               "systems": {}}
+                               "split": "/".join(split_groups(lab)[-1:]) or None, "systems": {}}
         for name, rs in by_sys.items():
             mine = [r for r in rs if r["episode"] == ep]
             if mine:
@@ -137,6 +154,21 @@ def grade(runs: list[dict[str, Any]], labels: dict[str, dict[str, Any]]) -> dict
             "labels": {"episodes": len(labels)}}
 
 
+def by_split(rs: list[dict[str, Any]], labels: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in rs:
+        for g in split_groups(labels[r["episode"]]):
+            groups[g].append(r)
+    out = {}
+    for g in [x for x in SPLIT_ORDER if x in groups]:
+        mine = groups[g]
+        eps = {r["episode"] for r in mine}
+        acc = sum(r["score"]["service_ok"] for r in mine) / len(mine)
+        out[g] = {"incidents": len(eps), "runs": len(mine), "service_acc": round(acc, 3),
+                  "service_ci": wilson(acc * len(eps), len(eps))}
+    return out
+
+
 def markdown(results: dict[str, Any]) -> str:
     rows = ["| System | Service acc. (95% CI) | Service + mechanism | Top-3 | Evidence precision | "
             "Tokens / incident | Wall p50 |", "|---|---|---|---|---|---|---|"]
@@ -149,4 +181,16 @@ def markdown(results: dict[str, Any]) -> str:
                     f"{s['top3_acc']:.0%} | {ep} | {tok} | {s['wall_p50_s']} s |")
     n = max((s["episodes"] for s in results["systems"].values()), default=0)
     t = max((s["trials"] for s in results["systems"].values()), default=1)
-    return "\n".join(rows) + f"\n\n{n} incidents, {t} trial(s) each; accuracy is over all runs.\n"
+    text = "\n".join(rows) + f"\n\n{n} incidents, {t} trial(s) each; accuracy is over all runs.\n"
+    groups = [g for g in SPLIT_ORDER if any(g in s.get("by_split", {}) for s in results["systems"].values())]
+    if groups:
+        head = "| System | " + " | ".join(groups) + " |"
+        lines = [head, "|---" * (len(groups) + 1) + "|"]
+        for name, s in results["systems"].items():
+            cells = []
+            for g in groups:
+                x = s["by_split"].get(g)
+                cells.append("–" if x is None else f"{x['service_acc']:.0%} ({x['incidents']})")
+            lines.append(f"| {name} | " + " | ".join(cells) + " |")
+        text += "\nService accuracy by split (incidents in brackets):\n\n" + "\n".join(lines) + "\n"
+    return text

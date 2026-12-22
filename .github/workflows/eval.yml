@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       wave:
-        description: "bench wave to evaluate"
+        description: "bench wave(s) to evaluate, comma list"
         default: "1"
       shards:
         description: "parallel agent jobs (1-8)"
@@ -71,7 +71,7 @@ jobs:
         run: pip install -e ".[bench,agent]"
       - name: Pull the wave's bundles (no labels)
         timeout-minutes: 15
-        run: nightshift bench pull --wave "${{ inputs.wave }}" --out bench/out
+        run: for w in $(echo "${{ inputs.wave }}" | tr ',' ' '); do nightshift bench pull --wave "$w" --out bench/out; done
       - name: Cache llama.cpp and the model
         uses: actions/cache@v4
         with:
@@ -152,7 +152,7 @@ jobs:
       - name: Install
         run: pip install -e ".[bench,agent]"
       - name: Pull the wave's bundles
-        run: nightshift bench pull --wave "${{ inputs.wave }}" --out bench/out
+        run: for w in $(echo "${{ inputs.wave }}" | tr ',' ' '); do nightshift bench pull --wave "$w" --out bench/out; done
       - name: Stored runs of an earlier eval (regrade only)
         if: inputs.regrade_run != ''
         run: |
@@ -177,7 +177,9 @@ jobs:
           done
           ls runs/B2 | wc -l | xargs echo "agent runs:"
       - name: Pull the sealed labels (grading only)
-        run: nightshift bench pull --wave "${{ inputs.wave }}" --labels --out labels-store
+        run: for w in $(echo "${{ inputs.wave }}" | tr ',' ' '); do nightshift bench pull --wave "$w" --labels --out labels-store; done
+      - name: Add new episodes to the frozen splits (commit bench/splits/v1.json from the artifact)
+        run: nightshift bench split --labels labels-store/labels --bundles bench/out/episodes
       - name: Grade
         run: |
           nightshift eval grade --runs runs --labels labels-store/labels --out results.json | tee results.md
@@ -190,6 +192,7 @@ jobs:
           path: |
             results.json
             results.md
+            bench/splits/v1.json
             runs
       - uses: actions/upload-pages-artifact@v5
         with:

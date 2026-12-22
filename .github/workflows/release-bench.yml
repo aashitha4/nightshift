@@ -1,0 +1,49 @@
+# Publish a NightShift-Bench release: pull every wave's bundles and labels from the private Hugging Face repos,
+# assign new episodes to the frozen splits, write the manifest and the dataset card, upload them, and tag both repos.
+# The updated split file is uploaded as an artifact: commit it to bench/splits/v1.json.
+#   gh workflow run release-bench.yml -f waves=1,2 -f version=v1.0
+name: release-bench
+
+on:
+  workflow_dispatch:
+    inputs:
+      waves: { description: "Comma list of waves to include", default: "1,2" }
+      version: { description: "Release tag on both Hugging Face repos", default: "v1.0" }
+      force: { description: "Move the tag if it exists", type: boolean, default: false }
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      NIGHTSHIFT_HF_REPO: ${{ vars.NIGHTSHIFT_HF_REPO }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q -e ".[bench]"
+      - name: Pull bundles and labels
+        run: |
+          for w in $(echo "${{ inputs.waves }}" | tr ',' ' '); do
+            nightshift bench pull --wave "$w" --out bench/out
+            nightshift bench pull --wave "$w" --labels --out bench/out
+          done
+      - name: Index, split, card, publish
+        run: |
+          nightshift bench release --out bench/out --version "${{ inputs.version }}" --push \
+            ${{ inputs.force && '--force' || '' }} | tee release.txt
+          { echo "## NightShift-Bench ${{ inputs.version }}"; echo '```'; cat release.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-release-${{ inputs.version }}
+          path: |
+            bench/splits/v1.json
+            bench/out/README.md
+            bench/out/manifest.json
+            bench/out/splits.json
+          retention-days: 90

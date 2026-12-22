@@ -319,6 +319,77 @@ def cmd_bench_index(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_bench_split(args: argparse.Namespace) -> int:
+    """Assign every labelled, usable episode to a frozen split; earlier assignments never change."""
+    from .bench import splits
+    usable = None
+    if args.bundles:
+        usable = {p.parent.name for p in Path(args.bundles).glob("*/meta.json")
+                  if json.loads(p.read_text(encoding="utf-8")).get("status") == "completed"}
+    labels = splits.load_labels(Path(args.labels), usable)
+    frozen_path = Path(args.frozen)
+    try:
+        families: dict[str, set[str]] = {}
+        for f in Catalog.load():
+            if f.usable and f.bench_variants:
+                families.setdefault(f.mechanism, set()).add(f.flag)
+        doc = splits.build(labels, splits.load(frozen_path), families)
+    except splits.SplitError as exc:
+        print(f"✗ {exc}", file=sys.stderr)
+        return 1
+    splits.write(doc, frozen_path, Path(args.public) if args.public else None)
+    print(json.dumps({"counts": doc["counts"], "unseen_faults": doc["unseen_faults"]}, indent=1))
+    print(f"frozen splits -> {frozen_path}" + (f" (agent-safe view -> {args.public})" if args.public else ""))
+    return 0
+
+
+def cmd_bench_release(args: argparse.Namespace) -> int:
+    """Index, split and describe everything in --out, then publish it to Hugging Face as a tagged release.
+
+    Expects the bundles under <out>/episodes and the labels under <out>/labels (e.g. from `bench pull`). The frozen
+    split file is updated in place: commit it afterwards. Without --push only the local files are written."""
+    from .bench import splits
+    from .bench.card import render
+    from .bench.index import write_index
+    out = Path(args.out)
+    idx = write_index(out)
+    usable = {e["episode_id"] for e in idx["manifest"]["episodes"] if e["usable"]}
+    families: dict[str, set[str]] = {}
+    catalog = Catalog.load()
+    for f in catalog:
+        if f.usable and f.bench_variants:
+            families.setdefault(f.mechanism, set()).add(f.flag)
+    try:
+        doc = splits.build(splits.load_labels(out / "labels", usable), splits.load(Path(args.frozen)), families)
+    except splits.SplitError as exc:
+        print(f"✗ {exc}", file=sys.stderr)
+        return 1
+    splits.write(doc, Path(args.frozen), out / "splits.json")
+    splits.write(doc, out / "labels" / "splits-labels.json")
+    (out / "README.md").write_text(render(idx["manifest"], splits.public(doc), args.version, catalog),
+                                   encoding="utf-8")
+    print(json.dumps({"usable": len(usable), "splits": doc["counts"]}, indent=1))
+    if not args.push:
+        print(f"wrote README.md, manifest.json and splits.json in {out}; pass --push to publish")
+        return 0
+    from huggingface_hub import CommitOperationAdd, HfApi
+
+    from .bench.sink import resolve_repo
+    token, repo = os.environ.get("HF_TOKEN"), args.hf_repo or os.environ.get("NIGHTSHIFT_HF_REPO")
+    if not (token and repo):
+        print("✗ --push needs HF_TOKEN and a repo (--hf-repo or NIGHTSHIFT_HF_REPO)", file=sys.stderr)
+        return 2
+    api = HfApi(token=token)
+    repo = resolve_repo(repo, api)
+    for target, files in ((repo, ["README.md", "manifest.json", "splits.json"]),
+                          (f"{repo}-labels", ["labels/splits-labels.json", "labels/coverage.json"])):
+        ops = [CommitOperationAdd(path_in_repo=f, path_or_fileobj=str(out / f)) for f in files]
+        api.create_commit(target, ops, repo_type="dataset", commit_message=f"NightShift-Bench {args.version}")
+        api.create_tag(target, tag=args.version, repo_type="dataset", exist_ok=args.force)
+        print(f"published hf://datasets/{target} @ {args.version}")
+    return 0
+
+
 def cmd_mcp_clients(args: argparse.Namespace) -> int:
     """Write a clients file for the local issuer, with a fresh secret kept in a file beside it."""
     import secrets
@@ -384,7 +455,7 @@ def cmd_eval_grade(args: argparse.Namespace) -> int:
     import json
 
     from .eval.grade import grade, load_labels, load_runs, markdown
-    res = grade(load_runs(Path(args.runs)), load_labels(Path(args.labels)))
+    res = grade(load_runs(Path(args.runs)), load_labels(Path(args.labels), Path(args.splits) if args.splits else None))
     Path(args.out).write_text(json.dumps(res, indent=1))
     print(markdown(res))
     return 0
@@ -493,6 +564,21 @@ def make_parser() -> argparse.ArgumentParser:
     sp.add_argument("--labels", action="store_true", help="the sealed labels instead (for grading only)")
     sp.add_argument("--hf-repo", default=None, help="HF dataset repo (or NIGHTSHIFT_HF_REPO); needs HF_TOKEN")
     sp.set_defaults(fn=cmd_bench_pull)
+    sp = bsub.add_parser("split", help="assign labelled episodes to the frozen train/validation/test splits")
+    sp.add_argument("--labels", default="bench/out/labels")
+    sp.add_argument("--bundles", default=None, help="episodes dir; only completed episodes are split")
+    sp.add_argument("--frozen", default=str(REPO_ROOT / "bench" / "splits" / "v1.json"),
+                    help="the frozen split file, updated in place")
+    sp.add_argument("--public", default=None, help="also write the agent-safe view (episode -> split) here")
+    sp.set_defaults(fn=cmd_bench_split)
+    sp = bsub.add_parser("release", help="index, split and describe a pulled dataset, then tag it on Hugging Face")
+    sp.add_argument("--out", default="bench/out")
+    sp.add_argument("--version", default="v1.0")
+    sp.add_argument("--frozen", default=str(REPO_ROOT / "bench" / "splits" / "v1.json"))
+    sp.add_argument("--push", action="store_true", help="upload and tag (needs HF_TOKEN)")
+    sp.add_argument("--force", action="store_true", help="move an existing tag")
+    sp.add_argument("--hf-repo", default=None, help="HF dataset repo (or NIGHTSHIFT_HF_REPO)")
+    sp.set_defaults(fn=cmd_bench_release)
     sp = bsub.add_parser("index", help="manifest with checksums, and a coverage report")
     sp.add_argument("--out", default="bench/out")
     sp.set_defaults(fn=cmd_bench_index)
@@ -536,6 +622,8 @@ def make_parser() -> argparse.ArgumentParser:
     sp = esub.add_parser("grade", help="grade stored runs against the sealed labels")
     sp.add_argument("--runs", default="runs")
     sp.add_argument("--labels", default="bench/out/labels")
+    sp.add_argument("--splits", default=str(REPO_ROOT / "bench" / "splits" / "v1.json"),
+                    help="frozen split file, for per-split scores (missing file = no breakdown)")
     sp.add_argument("--out", default="results.json")
     sp.set_defaults(fn=cmd_eval_grade)
     sp = esub.add_parser("site", help="build the static results site")

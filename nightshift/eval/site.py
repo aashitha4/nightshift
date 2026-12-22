@@ -11,6 +11,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .grade import SPLIT_ORDER
+
 CSS = """
 :root{--surface-1:#fff;--surface-2:#f6f6f6;--text-primary:#191919;--text-secondary:#666;--rule:#e2e2e2;
 --series-1:#257de0;--series-2:#f47230;--series-3:#00b894;--good:#006c10;--critical:#c32b2c}
@@ -96,12 +98,29 @@ def index(results: dict[str, Any], meta: dict[str, Any]) -> str:
             ans = "escalated" if r["escalate"] or not r["service"] else r["service"]
             mech = f"<br><span class=muted>{esc(r['mechanism'])}</span>" if r["mechanism"] else ""
             cells.append(f"<td><a href='{run_file(n, e['episode'])}'>{esc(ans)}</a>{mech}<br>{mark(r['ok'])}</td>")
-        ep_rows.append(f"<tr><td><code>{esc(e['episode'])}</code></td><td><b>{esc(e['truth']['service'])}</b><br>"
+        split = f"<br><span class=muted>{esc(e['split'])}</span>" if e.get("split") else ""
+        ep_rows.append(f"<tr><td><code>{esc(e['episode'])}</code>{split}</td><td><b>{esc(e['truth']['service'])}</b><br>"
                        f"<span class=muted>{esc(e['truth']['mechanism'])}</span></td>{''.join(cells)}</tr>")
     comps = "".join(f"<tr><td>{esc(c['a'])} vs {esc(c['b'])}</td><td class=num>{c['incidents']}</td>"
                     f"<td class=num>{c['only_a']}</td><td class=num>{c['only_b']}</td>"
                     f"<td class=num>{c['mcnemar_p']}</td></tr>" for c in results["comparisons"])
     n = max((s["episodes"] for s in results["systems"].values()), default=0)
+    groups = [g for g in SPLIT_ORDER if any(g in s.get("by_split", {}) for s in results["systems"].values())]
+    split_html = ""
+    if groups:
+        head = "".join(f"<th>{esc(g)}</th>" for g in groups)
+        srows = []
+        for name, s in results["systems"].items():
+            cells = []
+            for g in groups:
+                x = s.get("by_split", {}).get(g)
+                cells.append("<td class=muted>–</td>" if x is None else
+                             f"<td class=num>{pct(x['service_acc'])} <span class=muted>({x['incidents']})</span></td>")
+            srows.append(f"<tr><td><b>{esc(name)}</b></td>{''.join(cells)}</tr>")
+        split_html = (f"<h2>By split</h2><table><tr><th>System</th>{head}</tr>{''.join(srows)}</table>"
+                      "<p class=muted>Root-cause service accuracy, incidents in brackets. The test split holds out "
+                      "whole failure families (unseen_family) and, in the largest families, whole faults "
+                      "(unseen_fault).</p>")
     body = f"""
 <h1>NightShift · Incident Theater</h1>
 <p class=lede>An on-call agent investigating real incidents recorded from the OpenTelemetry demo. Each incident was
@@ -115,6 +134,7 @@ system below used the same tools; the answers were graded against sealed labels 
 <p class=muted>Accuracy is over all runs; its 95% interval counts incidents, since trials of one incident are
 not independent. Evidence precision: the share of cited evidence ids that this run was served and whose signature
 verifies. Fallbacks: runs where the model was unavailable and the PageRank answer was used instead.</p>
+{split_html}
 <h2>Paired comparisons</h2>
 <p class=muted>Paired by incident: an incident counts as solved when most of a system's trials named the right
 service.</p>

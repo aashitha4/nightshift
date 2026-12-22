@@ -1,0 +1,82 @@
+{
+ "version": "v1",
+ "salt": "nightshift-splits-v1",
+ "unseen_families": [
+  "packet_loss",
+  "memory_pressure"
+ ],
+ "unseen_faults": {
+  "error_injection": "paymentFailure",
+  "network_latency": "netDelay@cart"
+ },
+ "shares": {
+  "test": 0.1,
+  "validation": 0.1
+ },
+ "episodes": {
+  "w01-0002": {
+   "split": "train",
+   "subset": "seen"
+  },
+  "w01-0003": {
+   "split": "train",
+   "subset": "seen"
+  },
+  "w01-0005": {
+   "split": "train",
+   "subset": "seen"
+  },
+  "w01-0007": {
+   "split": "validation",
+   "subset": "seen"
+  },
+  "w01-0009": {
+   "split": "test",
+   "subset": "unseen_fault"
+  },
+  "w01-0010": {
+   "split": "train",
+   "subset": "seen"
+  },
+  "w01-0011": {
+   "split": "train",
+   "subset": "seen"
+  },
+  "w01-0012": {
+   "split": "train",
+   "subset": "seen"
+  },
+  "w01-0013": {
+   "split": "test",
+   "subset": "seen"
+  },
+  "w01-0014": {
+   "split": "train",
+   "subset": "seen"
+  },
+  "w01-0015": {
+   "split": "train",
+   "subset": "seen"
+  },
+  "w01-0016": {
+   "split": "train",
+   "subset": "seen"
+  },
+  "w01-0017": {
+   "split": "validation",
+   "subset": "seen"
+  },
+  "w01-0019": {
+   "split": "test",
+   "subset": "seen"
+  }
+ },
+ "counts": {
+  "train": 9,
+  "validation": 2,
+  "test": 3,
+  "test/seen": 2,
+  "test/unseen_fault": 1,
+  "test/unseen_family": 0
+ }
+}
