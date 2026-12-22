@@ -423,6 +423,72 @@ def test_hub_sink_pushes_bundle_label_and_marker_to_separate_repos(tmp_path, cat
     assert sink.done(1) == {"w01-0003", "w01-0000"}
 
 
+class _HubError(Exception):
+    def __init__(self, status):
+        super().__init__(f"Server error '{status}'")
+        self.response = type("R", (), {"status_code": status})()
+
+
+class FlakyApi:
+    """Fails the first `fail` commits with `status`, then accepts them."""
+
+    def __init__(self, fail=0, status=502):
+        self.fail, self.status, self.pushed = fail, status, []
+
+    def create_repo(self, repo, **kw):
+        pass
+
+    def list_repo_files(self, repo, repo_type):
+        return []
+
+    def _commit(self, kw):
+        if self.fail:
+            self.fail -= 1
+            raise _HubError(self.status)
+        self.pushed.append(kw["path_in_repo"])
+
+    upload_folder = upload_file = lambda self, **kw: self._commit(kw)
+
+
+def test_hub_sink_rides_out_a_bad_gateway(tmp_path, catalog):
+    waits, lines = [], []
+    sink = HubSink(tmp_path, "me/b", "tok", api=FlakyApi(fail=2), sleep=waits.append, log=lines.append)
+    write_bundle(tmp_path, "w02-0001", **bundle_args(catalog))
+    sink.publish(tmp_path, "w02-0001")
+    sink.mark(tmp_path, 2, "w02-0001", {"final_status": "completed", "attempts": [{"episode_id": "w02-0001"}]})
+    assert sink.api.pushed == ["episodes/w02-0001", "labels/w02-0001.json", "progress/wave-02/w02-0001.json"]
+    assert waits == [5.0, 10.0] and all("502" in line for line in lines)
+
+
+def test_hub_sink_does_not_retry_a_refusal(tmp_path, catalog):
+    waits = []
+    sink = HubSink(tmp_path, "me/b", "tok", api=FlakyApi(fail=1, status=401), sleep=waits.append, log=print)
+    write_bundle(tmp_path, "w02-0001", **bundle_args(catalog))
+    with pytest.raises(_HubError):
+        sink.publish(tmp_path, "w02-0001")
+    assert waits == []
+
+
+def test_an_episode_that_never_reached_the_hub_is_not_marked_done_there(tmp_path, catalog):
+    lines = []
+    sink = HubSink(tmp_path, "me/b", "tok", api=FlakyApi(fail=99), tries=3, sleep=lambda s: None, log=lines.append)
+    write_bundle(tmp_path, "w02-0001", **bundle_args(catalog))
+    with pytest.raises(_HubError):
+        sink.publish(tmp_path, "w02-0001")
+    sink.api.fail = 0
+    sink.mark(tmp_path, 2, "w02-0001", {"final_status": "completed", "attempts": [{"episode_id": "w02-0001"}]})
+    assert sink.api.pushed == []  # the next run of the wave records the item again
+    assert "never reached the hub" in lines[-1]
+
+
+def test_a_marker_that_cannot_be_pushed_does_not_end_the_shard(tmp_path):
+    lines = []
+    sink = HubSink(tmp_path, "me/b", "tok", api=FlakyApi(fail=99), tries=2, sleep=lambda s: None, log=lines.append)
+    sink.mark(tmp_path, 2, "w02-0001", {"final_status": "completed", "attempts": []})
+    assert "progress marker not pushed" in lines[-1]
+    assert sink.done(2) == {"w02-0001"}  # kept locally
+
+
 def test_push_existing_uploads_complete_bundles_labels_and_markers(tmp_path):
     calls = []
 
