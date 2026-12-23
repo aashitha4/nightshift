@@ -20,7 +20,10 @@ def build_index(root: Path) -> dict[str, Any]:
         files = {p.name: {"bytes": p.stat().st_size, "sha256": sha256(p)} for p in sorted(ep.iterdir())}
         episodes.append({
             "episode_id": ep.name, "status": meta.get("status"), "wave": meta.get("wave"),
-            "usable": meta.get("status") == "completed" and not meta.get("export_errors"),
+            # An export error (Jaeger answering one query with a 500, say) leaves a hole in one signal, not a
+            # wrong answer: the episode stays usable, the same set the splits and the eval use, and is counted
+            # as partial so the card can say so. meta.json lists what is missing.
+            "usable": meta.get("status") == "completed",
             "export_errors": len(meta.get("export_errors", [])),
             "bytes": sum(f["bytes"] for f in files.values()), "files": files,
             # coverage only: these come from the sealed labels and stay out of the public manifest
@@ -29,6 +32,7 @@ def build_index(root: Path) -> dict[str, Any]:
     usable = [e for e in episodes if e["usable"]]
     coverage = {
         "episodes": len(episodes), "usable": len(usable),
+        "usable_partial": sum(1 for e in usable if e["export_errors"]),
         "by_status": dict(Counter(e["status"] for e in episodes)),
         "usable_by_family": dict(sorted(Counter(e["_family"] for e in usable).items())),
         "usable_by_flag": dict(sorted(Counter(e["_flag"] for e in usable).items())),

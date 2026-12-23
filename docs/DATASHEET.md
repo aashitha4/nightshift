@@ -44,7 +44,9 @@ the services expected to show symptoms, timings, and the SLO breaches seen durin
 | 1 | 17 flags | 20 | 20 | 26 | 14 | 6 |
 | 2 | 17 flags + 10 Chaos Mesh | 240 | 237 | 281 | 203 | 34 |
 
-`no_effect` episodes are kept but marked unusable. Three wave-2 items were never recorded: their jobs ran out of
+`no_effect` episodes are kept but marked unusable. Four usable wave-2 episodes (w02-0057, w02-0129, w02-0183,
+w02-0209) miss one service's traces for part of the hold: Jaeger answered that query with a 500. Each lists the
+gap under `export_errors` in its meta.json; the rest of the episode is complete. Three wave-2 items were never recorded: their jobs ran out of
 time, and a third pass would have booted twenty clusters for three episodes. They are absent, not mislabeled.
 In v1.0 the 217 usable episodes split 136 train, 14 validation and 67 test (18 seen, 19 unseen fault, 30 unseen
 family).

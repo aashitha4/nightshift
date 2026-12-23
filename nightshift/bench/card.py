@@ -21,6 +21,9 @@ def _size_category(n: int) -> str:
 def render(manifest: dict[str, Any], public_splits: dict[str, Any], version: str, catalog: Catalog) -> str:
     eps = manifest["episodes"]
     usable = [e for e in eps if e["usable"]]
+    partial = sum(1 for e in usable if e.get("export_errors"))
+    partial_note = (f"; {partial} of them miss part of one signal (listed under `export_errors` in their meta.json)"
+                    if partial else "")
     split_of = public_splits["episodes"]
     counts = Counter(split_of.get(e["episode_id"], "unsplit") for e in usable)
     waves = sorted({e["wave"] for e in eps if e.get("wave") is not None})
@@ -54,7 +57,7 @@ Built and documented in [{REPO_URL}]({REPO_URL}); the full datasheet is
 
 | | |
 |---|---|
-| Episodes | {len(eps)} bundles, {len(usable)} usable (the fault was seen and an alert fired) |
+| Episodes | {len(eps)} bundles, {len(usable)} usable (the fault was seen and an alert fired){partial_note} |
 | Waves | {", ".join(str(w) for w in waves) or "none"} |
 | Size | {mb:.0f} MB |
 | Faults in the catalog | {fault_line} |

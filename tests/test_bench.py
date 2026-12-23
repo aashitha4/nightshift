@@ -212,6 +212,17 @@ def test_write_bundle_keeps_label_outside_and_index_reports_coverage(catalog, tm
     assert idx["coverage"]["by_status"] == {"completed": 1, "no_effect": 1}
 
 
+def test_an_export_error_flags_an_episode_but_keeps_it_usable(catalog, tmp_path):
+    write_bundle(tmp_path, "w02-0000", **bundle_args(catalog))
+    args = bundle_args(catalog)
+    args["meta"] = {**args["meta"], "export_errors": ["traces/hold: Jaeger answered 500"]}
+    write_bundle(tmp_path, "w02-0001", **args)
+    idx = write_index(tmp_path)
+    assert idx["coverage"]["usable"] == 2 and idx["coverage"]["usable_partial"] == 1
+    flagged = {e["episode_id"]: e["export_errors"] for e in idx["manifest"]["episodes"]}
+    assert flagged == {"w02-0000": 0, "w02-0001": 1}
+
+
 def test_build_alert_prefers_user_facing_service():
     rec = GroundTruthRecord(episode_id="e", env="s", flag="f", variant="v", mechanism="m", root_cause_service="payment",
                             affected_services=[], first_impact_at=T0,
