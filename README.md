@@ -52,10 +52,11 @@ interface** · **grade outcomes, not transcripts** · **escalation is a valid an
 | Live chaos cycle on a GitHub Actions runner (5 faults, 5 mechanisms) | **5/5** injected, seen, reverted and back to a clean baseline; impact visible for 5/5 ([run](https://github.com/aashitha4/nightshift/actions/runs/50247754294)) |
 | Chaos Mesh faults on the same runner (10 faults: network delay, packet loss, memory pressure) | **10/10** injected, impact visible and removed, cluster back to a clean baseline; memory faults on checkout and recommendation took effect only on the automatic second attempt, in both this run and a [repeat](https://github.com/aashitha4/nightshift/actions/runs/50995352822) ([run](https://github.com/aashitha4/nightshift/actions/runs/50980181136)) |
 | First bench wave | 20 planned incidents, **26 bundles**, 14 that raised an alert, 6 honestly filed as `no_effect`; 0 export errors; recording resumed cleanly after a killed job |
+| Second bench wave (27 faults, 14 families, 20 parallel jobs) | 240 planned incidents, **237 recorded**, 281 bundles, **203 that raised an alert**; 34 filed `no_effect` after the automatic retry; 3 left unrecorded when their jobs ran out of time |
 | Leakage | **0** fault names or traces of the injection mechanism in any bundle or any tool output |
 | Analyzers on the 14 real incidents (replayed at the moment of the alert) | true root cause is the most anomalous service in **7/14** and in the top 3 in **13/14**; 116 citable facts |
 | obs-mcp conformance (CI, real HTTP) | the same 17 tool calls give identical answers live and replayed; a tenant probing another tenant's services through every tool gets **zero rows** |
-| Agent on base Qwen3-4B vs classic RCA (14 incidents × 3 trials, [eval run](https://github.com/aashitha4/nightshift/actions/runs/50781889481)) | root-cause service right in **79%** of runs vs 57% for PageRank and 50% for the most anomalous service; every cited id verified |
+| Agent on base Qwen3-4B vs classic RCA (217 incidents, [eval run](https://github.com/aashitha4/nightshift/actions/runs/51242148022)) | root-cause service right in **68%** of incidents vs 41% for PageRank and 35% for the most anomalous service (McNemar p < 0.001); **63%** on the held-out test split, **53%** on fault families it never saw in development; every cited id verified |
 
 ## Fault injection
 
@@ -217,28 +218,38 @@ run are published as Incident Theater: **https://aashitha4.github.io/nightshift/
 | B1 | Classic RCA: personalized PageRank on the anomaly-weighted call graph (the MonitorRank / MicroRCA family) |
 | B2 | Base Qwen3-4B in the full agent, no tuning |
 
-First results, on the 14 alerting incidents of wave 1, 3 trials each
-([eval run](https://github.com/aashitha4/nightshift/actions/runs/50781889481), replays on the site):
+Results on all 217 alerting incidents of waves 1 and 2, one trial each
+([eval run](https://github.com/aashitha4/nightshift/actions/runs/51242148022), replays on the site):
 
-| System | Root-cause service (95% CI) | Service + mechanism | pass^3 | Top 3 | Evidence precision | Tokens / incident | Wall time p50 (CPU) |
-|---|---|---|---|---|---|---|---|
-| B0 most anomalous service | 50% (27–73%) | n/a | 50% | 93% | 100% | 0 | 0.04 s |
-| B1 PageRank RCA | 57% (33–79%) | n/a | 57% | 93% | 100% | 0 | 0.04 s |
-| **B2 base Qwen3-4B, full agent** | **79% (52–92%)** | 43% | 71% | 93% | 100% | 3,271 | 137 s |
+| System | Root-cause service (95% CI) | Service + mechanism | Top 3 | Evidence precision | Tokens / incident | Wall time p50 (CPU) |
+|---|---|---|---|---|---|---|
+| B0 most anomalous service | 35% (29–42%) | n/a | 54% | 100% | 0 | 0.05 s |
+| B1 PageRank RCA | 41% (34–47%) | n/a | 58% | 100% | 0 | 0.06 s |
+| **B2 base Qwen3-4B, full agent** | **68% (62–74%)** | 27% | 86% | 100% | 3,548 | 185 s |
+
+By split (incidents in brackets). Apart from three wave-1 incidents, nothing in the test split was looked at
+while building the agent:
+
+| System | train (136) | validation (14) | test (67) | test: seen faults (18) | test: unseen fault (19) | test: unseen family (30) |
+|---|---|---|---|---|---|---|
+| B0 | 36% | 50% | 30% | 50% | 16% | 27% |
+| B1 | 43% | 50% | 34% | 56% | 37% | 20% |
+| **B2** | **71%** | **71%** | **63% (51–73%)** | **78%** | **63%** | **53% (36–70%)** |
 
 How to read it:
 
-- The agent solves 11 incidents (right in most trials) to PageRank's 8. It gets four that both baselines miss:
-  three faults in product-catalog or cart whose loudest symptom is at checkout, and a stalled Kafka consumer
-  (fraud-detection) whose loudest symptom is at accounting. It loses one (an Envoy latency fault, where it blames the AI assistant service).
-- With 14 incidents that lead is **not yet statistically significant** (exact McNemar p = 0.38, paired by
-  incident). The intervals count incidents, not runs, since trials of one incident are not independent.
-- Mechanisms are the weak spot (43%): the base model says `error_injection` for most error-shaped incidents.
-- These incidents were also used while building the analyzers and the prompts, so they are development numbers.
-  Held-out incidents, and fault families never seen in development, decide the real score.
-- The two incidents every system misses are the hard ones: a datastore running out of memory (the errors start in
-  cart, the loudest symptom is checkout) and a shipping slowdown whose slow spans were sampled away in this wave
-  (the recorder now keeps every slow span).
+- The agent beats PageRank on 66 incidents and loses on 6 (exact McNemar p < 0.001, paired by incident). On the
+  14 wave-1 incidents alone the same lead was not significant; the larger wave settles it.
+- The lead is widest where the loudest symptom is not the cause. Database lock contention (70% vs 0% for both
+  baselines), a datastore out of memory (40% vs 0%), queue backlogs (85% vs 40%), error injection (71% vs 32%) and
+  network delay (68% vs 32%).
+- Nobody wins where the cause is also the loudest service. CPU saturation, GC pressure, memory leaks and memory
+  pressure are 89–100% for every system.
+- Weak spots: packet loss (39%, an unseen family; retransmits look like slowness everywhere downstream),
+  latency injection (35% for all three systems) and mechanisms (27%), where the base model still says
+  `error_injection` for most error-shaped incidents. Mechanisms are what training should fix first.
+- The agent rarely escalates (3% of incidents) and cites only ids that exist; 70% of its citations are about the
+  service it blames, the rest about symptoms elsewhere.
 
 ## Engineering notes
 

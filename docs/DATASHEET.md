@@ -37,9 +37,17 @@ The window starts with a 10-minute clean baseline before the fault and ends afte
 **Labels.** Kept in a separate repository: the fault, its intensity, root-cause service, mechanism (the *family*),
 the services expected to show symptoms, timings, and the SLO breaches seen during the hold.
 
-**How many?** Episodes are recorded in waves. Wave 1 planned 20 incidents and produced 26 bundles (retries
-included), of which 14 raised an alert; the rest were filed `no_effect` and are kept but marked unusable. Later
-waves add Kubernetes-native faults. The dataset card lists the counts of each release.
+**How many?** Episodes are recorded in waves. The dataset card lists the counts of each release.
+
+| Wave | Faults | Planned | Recorded | Bundles (retries included) | Raised an alert (usable) | `no_effect` |
+|---|---|---|---|---|---|---|
+| 1 | 17 flags | 20 | 20 | 26 | 14 | 6 |
+| 2 | 17 flags + 10 Chaos Mesh | 240 | 237 | 281 | 203 | 34 |
+
+`no_effect` episodes are kept but marked unusable. Three wave-2 items were never recorded: their jobs ran out of
+time, and a third pass would have booted twenty clusters for three episodes. They are absent, not mislabeled.
+In v1.0 the 217 usable episodes split 136 train, 14 validation and 67 test (18 seen, 19 unseen fault, 30 unseen
+family).
 
 **Faults.** 27 faults in 14 families:
 
