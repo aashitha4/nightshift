@@ -47,8 +47,8 @@ jobs:
         run: |
           python -c "from huggingface_hub import snapshot_download as d; d('$TINY', local_dir='smoke/tiny')"
           python -m nightshift.train.sft --data smoke/data --out smoke/adapter --model smoke/tiny --revision main \
-            --max-length 8192 --lr 1e-3
-          python -c "import json; t = json.load(open('smoke/adapter/training.json')); assert t['eval_loss_after'] < t['eval_loss_before'], t; print(t['eval_loss_before'], '->', t['eval_loss_after'])"
+            --max-length 8192 --lr 1e-2 --max-steps 60 --accumulate 1
+          python -c "import json; t = json.load(open('smoke/adapter/training.json')); assert t['eval_loss_after'] < t['eval_loss_before'] - 0.1, t; print(t['eval_loss_before'], '->', t['eval_loss_after'])"
       - name: Convert
         run: |
           bash infra/scripts/lora-to-gguf.sh smoke/adapter smoke/adapter.gguf smoke/tiny

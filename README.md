@@ -2,7 +2,7 @@
 
 **An open-weights on-call SRE agent for real microservice incidents.** It diagnoses what broke with evidence it
 can check, proposes a fix that a policy engine and a human must approve, and verifies that the system recovered.
-The model behind it is trained with reinforcement learning on incidents NightShift records itself.
+It runs on a small open model, and includes the pipeline to fine-tune that model on incidents it records itself.
 
 Most incident-response demos grade an LLM on a story it was told. NightShift breaks a real microservice system on
 purpose, records everything the system emitted while it was broken, seals the answer away, and then grades the
@@ -40,7 +40,7 @@ interface** · **grade outcomes, not transcripts** · **escalation is a valid an
 | **Analyzers** | Robust z-scores on RED and saturation signals, change points, first-anomaly order on the call graph, log templates, trace error origins and slow operations | ✅ built |
 | **Agent** | LangGraph investigation: triage, parallel specialists (metrics, traces, logs, changes), a code-based judge, hypotheses, a probe, a verdict with guided decoding, a citation check; fallback, budgets, checkpoints, OpenTelemetry spans | ✅ built, runs on base Qwen3-4B |
 | **Remediation** | A rule-based policy engine, signed approvals, an executor that writes exactly once, and an SLO check that the system recovered; a nightly live closed loop | ✅ built |
-| **Model** | An open teacher model; rejection-sampling distillation into Qwen3-4B; then GRPO with rewards computed from the sealed labels | not built yet |
+| **Model** | An open teacher model; rejection-sampling distillation into Qwen3-4B; then GRPO with rewards computed from the sealed labels | ✅ distillation pipeline built and tested end to end on a tiny model; the full-size run and GRPO not done yet |
 | **Incident memory** | Hybrid retrieval over runbooks and postmortems (BM25 + dense + RRF + cross-encoder), with its own retrieval eval | not built yet |
 | **Evaluation** | Several systems (classic RCA baselines, a DSPy-optimized prompt baseline, the trained model), repeated trials, pass^k, confidence intervals, calibration, an unseen-fault-family split, red-team and resilience suites | ✅ runner, graders, two classic baselines, the unseen-family split and the resilience suite built; DSPy baseline, trained model, calibration and red-team suites not built yet |
 | **Serving** | vLLM vs llama.cpp, FP16/AWQ/GGUF, speculative decoding, an "incident storm" load test | not built yet |
@@ -342,6 +342,36 @@ Results with Qwen3-4B ([run](https://github.com/aashitha4/nightshift/actions/run
   auto-approver is only for throwaway clusters. Better-calibrated confidence is a goal for training.
 - Twelve incidents per row are enough to count duplicates, not to rank scenarios by accuracy.
 
+## Training the small model
+
+The base model finds the right service far more often than the right failure type. On the 136 training incidents it
+got both right in 44, and it never once named network latency, slow responses, lock contention or garbage-collection
+pressure correctly. That is what a larger teacher is for.
+
+1. **Sample.** Qwen3-30B-A3B (4-bit, vLLM on two T4 GPUs) works every training incident 8 times as the same agent,
+   with the same tools and prompts the student will see.
+2. **Check.** Code keeps a run only if the service and failure type match the sealed label, every citation verifies,
+   and at least one is about the failing service. At most 3 runs per incident, so easy faults don't dominate.
+3. **Fill gaps.** For training incidents the teacher never solves, it is told the answer and must argue it from the
+   facts. These runs are marked, capped at one per incident, refused if they mention the hint, and counted
+   separately; `--no-hinted` leaves them out.
+4. **Correct the confidence.** Accepted answers are all right, so copying their stated confidence would teach the
+   student to be certain every time. It is replaced by how often the teacher solved that incident.
+5. **Train.** QLoRA on Qwen3-4B, loss on the answer only, checkpoint picked on validation incidents.
+6. **Serve and compare.** The adapter is converted to GGUF and loaded on the exact base file the untrained agent uses,
+   then scored only on incidents outside the training split.
+
+Test incidents cannot get in: packing, sampling and building all read the frozen split and stop on anything else.
+
+```bash
+nightshift train pack --labels labels-store/labels         # training and validation incidents in one file
+nightshift train build --samples samples --labels labels-store/labels --out data
+python -m nightshift.train.sft --data data --out adapter   # needs a GPU for the 4B model
+```
+
+`train.yml` runs both GPU stages as private Kaggle jobs. `train-smoke.yml` runs the whole path on a tiny model and a
+CPU (sample, build, train, convert, serve, let the agent use it), so mistakes show up before GPU time is spent.
+
 ## Engineering notes
 
 Things the live runs taught, each now handled in code and covered by a test:
@@ -434,7 +464,9 @@ nightshift/     chaos/ (catalog, flags, backends, health, orchestrator, ground t
 nightshift/     bench/ (wave plan, recorder, exporters, bundle writer, sinks, index, splits, dataset card)
 nightshift/     replay/ (sources, tools, runbooks), analyzers/ (RED, logs, traces), obsmcp/ (issuer, server), evidence.py
 nightshift/     agent/ (graph, model client, toolbox, resilience, tracing), eval/ (baselines, runner, graders, resilience suite, site)
+nightshift/     train/ (teacher sampling, checks, QLoRA, Kaggle job folders)
 nightshift/     remediation/ (policy, approval, journal, gate, actuators, controller), closedloop.py
+training/       the two Kaggle jobs, the CPU smoke test
 bench/plans/    frozen wave plans
 bench/splits/   frozen dataset splits
 bench/labels/   ground truth (gitignored; the answer key)
