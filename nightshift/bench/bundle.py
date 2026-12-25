@@ -38,6 +38,11 @@ _HIDDEN_TEXT = re.compile(r"flagd|feature_flag|openfeature|ofrep|chaos-mesh|chao
                           r"stresschaos|podchaos|nightshift-chaos", re.I)
 
 
+def change_id(episode_id: str) -> str:
+    """The opaque id of an episode's configuration change: a hash, so it can't be mapped back to a fault."""
+    return "cfg-" + hashlib.sha1(f"nightshift:{episode_id}".encode()).hexdigest()[:8]
+
+
 def mentions_injection(s: Any) -> bool:
     return bool(s) and bool(_HIDDEN_TEXT.search(str(s)))
 

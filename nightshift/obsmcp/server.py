@@ -11,11 +11,16 @@
 from __future__ import annotations
 
 import hashlib
+import secrets
+import socket
+import threading
+import time
 from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
+import anyio.to_thread
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
 from mcp.server.auth.settings import AuthSettings
@@ -25,9 +30,11 @@ from mcp_types import Tool as MCPTool
 from starlette.applications import Starlette
 
 from ..evidence import Signer, canonical, collect
+from ..remediation.approval import ApprovalError
+from ..remediation.gate import ActionGate, PolicyDeniedError, incident_id
 from ..replay.source import BundleSource
 from ..replay.tools import ObsTools, ToolError
-from .tokens import EXECUTE, PROPOSE, READ, SCOPES, Issuer, TokenChecker
+from .tokens import EXECUTE, PROPOSE, READ, SCOPES, Issuer, OAuthClient, TokenChecker, hash_secret
 
 ACTIONS = ("restart_deployment", "rollback_config_change", "scale_deployment")
 READ_TOOLS = ("get_alert", "list_metrics", "query_metric", "search_logs", "error_traces", "service_graph",
@@ -64,12 +71,13 @@ def _caller() -> tuple[str, list[str]] | None:
 
 class ObsMCP(MCPServer):
     def __init__(self, tenants: dict[str, ObsTools], checker: TokenChecker, signer: Signer, *, issuer_url: str,
-                 resource_url: str, replay: bool = True):
+                 resource_url: str, replay: bool = True, gates: dict[str, ActionGate] | None = None):
         super().__init__(name="obs-mcp", instructions=INSTRUCTIONS, token_verifier=_Verifier(checker),
                          auth=AuthSettings(issuer_url=issuer_url, resource_server_url=resource_url,
                                            required_scopes=[READ], scopes_supported=list(SCOPES),
                                            validate_token_resource=True), log_level="WARNING")
         self.tenants, self.signer, self.replay = tenants, signer, replay
+        self.gates = gates or {}                       # live tenants whose cluster may be changed
         self.ledger: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
         self.proposals: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
         self.executed: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -104,23 +112,34 @@ class ObsMCP(MCPServer):
         except (ToolError, TypeError) as e:
             raise MCPToolError(str(e)) from None
         signed = self.signer.sign_tree(tenant, result)
-        for ev in collect(signed):
+        served = collect(signed)
+        for ev in served:
             self.ledger[tenant][ev["id"]] = ev
+        if served and tenant in self.gates:              # an action may cite it after a restart
+            self.gates[tenant].journal.save_evidence(tenant, served)
         return canonical(signed)
 
     # ------------------------------------------------------------------ for the judge
     def verify_citation(self, tenant: str, evidence_id: str) -> dict[str, Any] | None:
         """The evidence, if this server served it to this tenant and its signature still checks out."""
         ev = self.ledger.get(tenant, {}).get(evidence_id)
+        if ev is None and tenant in self.gates:
+            ev = self.gates[tenant].journal.evidence(tenant, evidence_id)
         return ev if ev is not None and self.signer.verify(tenant, ev) else None
 
     # ------------------------------------------------------------------ write tools
-    def propose(self, action: str, service: str, reason: str, evidence_ids: list[str]) -> str:
-        tenant, _ = self._tenant()
+    def propose(self, action: str, service: str, reason: str, evidence_ids: list[str],
+                confidence: float = 0.0) -> str:
+        tenant, tools = self._tenant()
         if action not in ACTIONS:
             raise MCPToolError(f"action must be one of {', '.join(ACTIONS)}")
         if not service or len(service) > 64:
             raise MCPToolError("service must be a service name")
+        if tenant in self.gates:
+            return canonical(self.gates[tenant].propose(
+                incident=incident_id(tenant, tools.source.alert()), action=action, service=service,
+                evidence_ids=evidence_ids, confidence=confidence, reason=reason,
+                verify=lambda e: self.verify_citation(tenant, e)))
         unknown = [e for e in evidence_ids if self.verify_citation(tenant, e) is None]
         if not evidence_ids or unknown:
             raise MCPToolError("cite at least one evidence id this server gave you; not recognised: "
@@ -131,8 +150,13 @@ class ObsMCP(MCPServer):
         self.proposals[tenant][pid] = proposal
         return canonical(proposal)
 
-    def execute(self, proposal_id: str) -> str:
+    def execute(self, proposal_id: str, approval: str = "") -> str:
         tenant, _ = self._tenant()
+        if tenant in self.gates:
+            try:
+                return canonical(self.gates[tenant].execute(proposal_id, approval))
+            except (ApprovalError, PolicyDeniedError) as e:
+                raise MCPToolError(f"refused: {e}") from None
         proposal = self.proposals[tenant].get(proposal_id)
         if proposal is None:
             raise MCPToolError("no such proposal for this tenant")
@@ -196,13 +220,15 @@ def _tool_functions(s: ObsMCP) -> list[Callable[..., Any]]:
         return s.run_tool("get_runbook", service=service)
 
     async def propose_action(action: Literal["restart_deployment", "rollback_config_change", "scale_deployment"],
-                             service: str, reason: str, evidence_ids: list[str]) -> str:
-        """Propose a remediation, citing the evidence ids that justify it. Nothing runs until it is executed."""
-        return s.propose(action, service, reason, evidence_ids)
+                             service: str, reason: str, evidence_ids: list[str], confidence: float = 0.0) -> str:
+        """Propose a remediation, citing the evidence ids that justify it. Nothing runs until it is approved and
+        executed. On a live cluster the answer includes the policy decision."""
+        return await anyio.to_thread.run_sync(lambda: s.propose(action, service, reason, evidence_ids, confidence))
 
-    async def execute_action(proposal_id: str) -> str:
-        """Carry out a proposed remediation (needs the obs:execute scope)."""
-        return s.execute(proposal_id)
+    async def execute_action(proposal_id: str, approval: str = "") -> str:
+        """Carry out a proposed remediation (needs the obs:execute scope and, on a live cluster, a signed approval
+        of this exact proposal). Repeating a call never repeats the write."""
+        return await anyio.to_thread.run_sync(lambda: s.execute(proposal_id, approval))
 
     return [get_alert, list_metrics, query_metric, search_logs, error_traces, service_graph, recent_changes,
             top_anomalies, trace_critical_path, log_patterns, get_runbook, propose_action, execute_action]
@@ -226,6 +252,60 @@ def build_app(server: ObsMCP, issuer: Issuer | None = None, issuer_prefix: str =
         for r in issuer.routes(issuer_prefix):
             server.custom_route(r.path, sorted(r.methods - {"HEAD"}))(r.endpoint)
     return server.streamable_http_app()
+
+
+class LocalServer:
+    """obs-mcp and its issuer on a free local port, in a thread. Each client gets a random secret and only the
+    scopes it is given; tokens are per tenant."""
+
+    def __init__(self, tenants: dict[str, ObsTools], signer: Signer, clients: dict[str, list[str]],
+                 gates: dict[str, ActionGate] | None = None):
+        import uvicorn
+
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        self.base = f"http://127.0.0.1:{port}"
+        self.clients = {name: (secrets.token_urlsafe(24), scopes) for name, scopes in clients.items()}
+        issuer = Issuer(f"{self.base}/oauth", [OAuthClient(n, hash_secret(pw), ["*"], scopes)
+                                               for n, (pw, scopes) in self.clients.items()])
+        server = ObsMCP(tenants, TokenChecker(issuer.public_keys(), issuer.url, f"{self.base}/mcp", set(tenants)),
+                        signer, issuer_url=issuer.url, resource_url=f"{self.base}/mcp", gates=gates)
+        self._uv = uvicorn.Server(uvicorn.Config(build_app(server, issuer), port=port, log_level="warning",
+                                                 timeout_graceful_shutdown=1))
+        self._th = threading.Thread(target=self._uv.run, daemon=True)
+        self._th.start()
+        for _ in range(200):
+            if self._uv.started:
+                return
+            time.sleep(0.05)
+        raise RuntimeError("obs-mcp did not start")
+
+    def token(self, client: str, tenant: str) -> str:
+        import httpx
+        secret, scopes = self.clients[client]
+        r = httpx.post(f"{self.base}/oauth/token", timeout=30, data={
+            "grant_type": "client_credentials", "client_id": client, "client_secret": secret, "tenant": tenant,
+            "scope": " ".join(scopes), "resource": f"{self.base}/mcp"})
+        r.raise_for_status()
+        return r.json()["access_token"]
+
+    def toolbox(self, client: str, tenant: str) -> Any:
+        from ..agent.toolbox import McpToolbox
+        return McpToolbox(f"{self.base}/mcp", lambda: self.token(client, tenant))
+
+    def release(self, box: Any) -> None:
+        box.close()
+
+    def close(self) -> None:
+        self._uv.should_exit = True
+        self._th.join(timeout=10)
+
+    def __enter__(self) -> LocalServer:
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self.close()
 
 
 def serve(root: Path, clients: Path, host: str = "127.0.0.1", port: int = 8765) -> None:

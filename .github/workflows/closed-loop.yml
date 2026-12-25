@@ -1,0 +1,90 @@
+# The closed loop, live, every night: a throwaway cluster runs the OpenTelemetry demo, random faults are injected
+# one at a time, and the agent (Qwen3-4B on the same runner) has to find the service, propose an action, get it
+# past policy and approval, and bring the SLOs back. The auto-approver only approves what policy allows.
+# A wrong diagnosis is a result, not a failed job; the job fails only when the loop itself could not run.
+name: closed-loop
+
+on:
+  schedule:
+    - cron: "23 20 * * *"
+  workflow_dispatch:
+    inputs:
+      count:
+        description: "random faults to inject"
+        default: "3"
+      faults:
+        description: "or: comma list of flag[:variant]"
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: closed-loop
+  cancel-in-progress: false
+
+jobs:
+  loop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      FAULTS: ${{ inputs.faults }}
+      COUNT: ${{ inputs.count || '3' }}
+      CTX: k3d-nightshift-staging
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare runner (disk, kernel settings, pinned kubectl/Helm/k3d)
+        run: sudo bash infra/ci/setup-runner.sh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -e ".[bench,agent]"
+      - name: Cluster, demo and Chaos Mesh
+        timeout-minutes: 45
+        run: bash infra/scripts/up.sh staging
+      - uses: ./.github/actions/llm
+        with:
+          threads: "3"
+          nice: "19"
+      - name: Port-forwards and a clean baseline
+        timeout-minutes: 45
+        run: |
+          mkdir -p runs/loop
+          # restarted if they drop: a forward dies when its pod does
+          nohup bash -c 'while true; do bash infra/scripts/port-forward.sh staging; sleep 2; done' > runs/loop/port-forward.log 2>&1 &
+          for _ in $(seq 1 60); do curl -fs http://127.0.0.1:19090/-/ready > /dev/null && break; sleep 5; done
+          clean=0
+          for i in $(seq 1 35); do
+            if nightshift chaos health --env staging > runs/loop/health.txt 2>&1; then clean=$((clean + 1)); else clean=0; fi
+            echo "check $i: $(tail -1 runs/loop/health.txt)"
+            [ "$clean" -ge 3 ] && exit 0
+            sleep 60
+          done
+          cat runs/loop/health.txt; exit 1
+      - name: Break it, let the agent fix it
+        timeout-minutes: 180
+        run: |
+          set -o pipefail
+          free -h
+          nightshift loop run --env staging --approve auto --model-url http://127.0.0.1:8080 --out runs/loop \
+            --name "live-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --seed "$GITHUB_RUN_ID" --count "$COUNT" \
+            ${FAULTS:+--faults "$FAULTS"} | tee runs/loop/log.txt
+      - name: Summary and diagnostics
+        if: always()
+        run: |
+          { echo "## Closed loop"; nightshift loop report --out runs/loop || echo "no incidents were run"; } >> "$GITHUB_STEP_SUMMARY"
+          D=runs/loop/diagnostics; mkdir -p "$D"
+          free -h > "$D/free.txt" || true
+          kubectl --context "$CTX" -n otel-demo get pods -o wide > "$D/pods.txt" 2>&1 || true
+          kubectl --context "$CTX" -n otel-demo get events --sort-by=.lastTimestamp > "$D/events.txt" 2>&1 || true
+          cp llama-server.log "$D/" || true
+      - name: Turn off anything still injected
+        if: always()
+        run: nightshift chaos revert --all --env staging || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: closed-loop-${{ github.run_id }}
+          path: runs/
+          retention-days: 90

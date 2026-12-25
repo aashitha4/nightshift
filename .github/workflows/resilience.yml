@@ -1,0 +1,102 @@
+# Replay recorded incidents while the agent's own dependencies fail or it is killed mid-step, and count what gets
+# written. Each run is its own process, against Qwen3-4B on the runner's CPU. Fails if any write is made twice.
+name: resilience
+
+on:
+  workflow_dispatch:
+    inputs:
+      episodes:
+        description: "incidents per scenario"
+        default: "12"
+      shards:
+        description: "parallel jobs (1-16)"
+        default: "12"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: resilience
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.m.outputs.shards }}
+    steps:
+      - id: m
+        env:
+          N: ${{ inputs.shards }}
+        run: |
+          case "$N" in [1-9]|1[0-6]) ;; *) echo "::error::shards must be 1-16"; exit 1 ;; esac
+          echo "shards=$(python3 -c "import json; print(json.dumps(list(range($N))))")" >> "$GITHUB_OUTPUT"
+
+  run:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.plan.outputs.shards) }}
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      NIGHTSHIFT_HF_REPO: ${{ vars.NIGHTSHIFT_HF_REPO }}
+      EPISODES: ${{ inputs.episodes }}
+      SHARDS: ${{ inputs.shards }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -e ".[bench,agent]"
+      - name: Pull the bundles (no labels)
+        timeout-minutes: 15
+        run: for w in 1 2; do nightshift bench pull --wave "$w" --out bench/out; done
+      - uses: ./.github/actions/llm
+      - name: Run this shard
+        timeout-minutes: 210
+        run: |
+          nightshift resilience run --bundles bench/out --out runs/resilience --model-url http://127.0.0.1:8080 \
+            --episodes "$EPISODES" --shard "${{ matrix.shard }}" --of "$SHARDS"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: resilience-${{ matrix.shard }}
+          path: |
+            runs/resilience/**/case.json
+            runs/resilience/**/log.txt
+
+  report:
+    needs: run
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      NIGHTSHIFT_HF_REPO: ${{ vars.NIGHTSHIFT_HF_REPO }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[bench,agent]"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: resilience-*
+          path: cases
+      - name: Pull the sealed labels (grading only)
+        run: for w in 1 2; do nightshift bench pull --wave "$w" --labels --out labels-store; done
+      - name: The table
+        run: |
+          set -o pipefail
+          nightshift resilience report --runs cases --labels labels-store/labels --out resilience.json | tee table.md
+          cat table.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: resilience-table
+          path: |
+            resilience.json
+            table.md

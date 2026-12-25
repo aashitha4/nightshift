@@ -1,5 +1,5 @@
-"""`nightshift` command line: `chaos` (fault injection), `bench` (recording), `mcp` (obs-mcp)
-and `eval` (the agent and baselines)."""
+"""`nightshift` command line: `chaos` (fault injection), `bench` (recording), `mcp` (obs-mcp), `eval` (the agent
+and baselines), `loop` (the live closed loop) and `resilience` (the agent under failures)."""
 
 from __future__ import annotations
 
@@ -475,6 +475,75 @@ def cmd_eval_site(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_loop_run(args: argparse.Namespace) -> int:
+    """Break the live shop, let the agent diagnose and fix it, and check that it recovered."""
+    import random
+
+    from .agent.llm import OpenAICompatible
+    from .bench.exporters import JaegerExporter, K8sExporter, PrometheusExporter
+    from .closedloop import ClosedLoop, LoopSettings, report
+    from .remediation.actuators import KubectlActuator
+    from .remediation.approval import AutoApprover, HumanApprover
+
+    env = load_env(args.envs, args.env)
+    if env["kind"] != "kubernetes":
+        raise SystemExit("the closed loop needs a Kubernetes env")
+    orch = build(args)
+    orch.s.settle_timeout_s, orch.s.recovery_clean_checks, orch.s.restart_settle_s = 900.0, 3, 120.0
+    if args.faults:
+        specs = [parse_flag_spec(x, orch.catalog) for x in args.faults.split(",")]
+    else:
+        rng = random.Random(args.seed)
+        pool = sorted((f for f in orch.catalog if f.usable and f.bench_variants), key=lambda f: f.flag)
+        specs = [(f, rng.choice(f.bench_variants)) for f in rng.sample(pool, min(args.count, len(pool)))]
+
+    def actuator(journal, rollback, still_active):
+        return KubectlActuator(env["name"], env["namespace"], journal, rollback=rollback, still_active=still_active,
+                               context=env.get("kube_context"))
+    loop = ClosedLoop(orch, tenant=env["name"], prom=PrometheusExporter(env["prom_url"]),
+                      jaeger=JaegerExporter(env.get("jaeger_url") or env["ui_url"]),
+                      k8s=K8sExporter(env["namespace"], env.get("kube_context")),
+                      model=OpenAICompatible(args.model_url, args.model, seed=1001),
+                      approver=AutoApprover() if args.approve == "auto" else HumanApprover(),
+                      actuator=actuator, out=Path(args.out), settings=LoopSettings(baseline_s=args.baseline_s))
+    records = [loop.run(f, v, f"{args.name}-{i:02d}") for i, (f, v) in enumerate(specs, 1)]
+    text = report(records)
+    (Path(args.out) / "report.md").write_text(text + "\n", encoding="utf-8")
+    print("\n" + text)
+    # A wrong diagnosis is a result, not a broken run. Only a run that could not be carried out fails.
+    return 1 if any(r["status"] == "aborted" for r in records) else 0
+
+
+def cmd_loop_report(args: argparse.Namespace) -> int:
+    from .closedloop import report
+    paths = sorted(Path(args.out).glob("**/loops/*.json"))
+    print(report([json.loads(p.read_text(encoding="utf-8")) for p in paths]))
+    return 0 if paths else 1
+
+
+def cmd_resilience_run(args: argparse.Namespace) -> int:
+    from .eval.resilience import run_suite
+    names = args.scenarios.split(",") if args.scenarios else None
+    return run_suite(Path(args.bundles), Path(args.out), scenarios=names, count=args.episodes,
+                     shard=args.shard, of=args.of, jobs=args.jobs, model_url=args.model_url, model=args.model,
+                     slow_s=args.slow_s)
+
+
+def cmd_resilience_child(args: argparse.Namespace) -> int:
+    from .eval.resilience import child
+    child(Path(args.bundles), args.episode, args.scenario, Path(args.state), model_url=args.model_url,
+          model=args.model, slow_s=args.slow_s)
+    return 0
+
+
+def cmd_resilience_report(args: argparse.Namespace) -> int:
+    from .eval.resilience import load_results, markdown, summarise
+    res = summarise(load_results(Path(args.runs)), Path(args.labels) if args.labels else None)
+    Path(args.out).write_text(json.dumps(res, indent=1), encoding="utf-8")
+    print(markdown(res))
+    return 1 if res["duplicate_writes"] else 0
+
+
 # --------------------------------------------------------------------------- parser
 
 
@@ -632,6 +701,55 @@ def make_parser() -> argparse.ArgumentParser:
     sp.add_argument("--out", default="site")
     sp.add_argument("--dataset", default="NightShift-Bench wave 1")
     sp.set_defaults(fn=cmd_eval_site)
+
+    lp = sub.add_parser("loop", help="the live closed loop: break, diagnose, fix, verify")
+    lsub = lp.add_subparsers(dest="cmd", required=True)
+    sp = lsub.add_parser("run", help="run incidents end to end on a live cluster")
+    common(sp)
+    sp.add_argument("--faults", default=None, help="comma list of flag[:variant] (default: random)")
+    sp.add_argument("--count", type=int, default=3, help="how many random faults")
+    sp.add_argument("--seed", type=int, default=None, help="for the random choice of faults")
+    sp.add_argument("--name", default="loop", help="prefix for incident ids; use a new one for each run")
+    sp.add_argument("--model-url", required=True, help="OpenAI-compatible server, e.g. http://127.0.0.1:8080")
+    sp.add_argument("--model", default="qwen3-4b")
+    sp.add_argument("--approve", choices=["human", "auto"], default="human",
+                    help="human: ask at the terminal (default); auto: approve what policy allows (throwaway clusters)")
+    sp.add_argument("--baseline-s", type=float, default=600.0)
+    sp.add_argument("--out", default="runs/loop")
+    sp.set_defaults(fn=cmd_loop_run)
+    sp = lsub.add_parser("report", help="summarise stored incidents")
+    sp.add_argument("--out", default="runs/loop")
+    sp.set_defaults(fn=cmd_loop_report)
+
+    rs = sub.add_parser("resilience", help="replay incidents while the agent's own dependencies fail")
+    rsub = rs.add_subparsers(dest="cmd", required=True)
+
+    def res_args(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--bundles", default="bench/out", help="a folder with episodes/ (labels/ is never read)")
+        sp.add_argument("--model-url", default=None, help="OpenAI-compatible server (default: a fixed rule, for tests)")
+        sp.add_argument("--model", default="qwen3-4b")
+        sp.add_argument("--slow-s", type=float, default=5.0, help="added latency in the slow-traces scenario")
+
+    sp = rsub.add_parser("run", help="run every scenario on a sample of episodes, each in its own process")
+    res_args(sp)
+    sp.add_argument("--scenarios", default=None, help="comma list (default: all)")
+    sp.add_argument("--episodes", type=int, default=12)
+    sp.add_argument("--shard", type=int, default=0)
+    sp.add_argument("--of", type=int, default=1)
+    sp.add_argument("--jobs", type=int, default=1, help="runs at the same time")
+    sp.add_argument("--out", default="runs/resilience")
+    sp.set_defaults(fn=cmd_resilience_run)
+    sp = rsub.add_parser("child", help="one run (used by `resilience run`)")
+    res_args(sp)
+    sp.add_argument("--episode", required=True)
+    sp.add_argument("--scenario", required=True)
+    sp.add_argument("--state", required=True)
+    sp.set_defaults(fn=cmd_resilience_child)
+    sp = rsub.add_parser("report", help="the resilience table; fails if any write was made twice")
+    sp.add_argument("--runs", default="runs/resilience")
+    sp.add_argument("--labels", default=None, help="sealed labels, to score the diagnoses")
+    sp.add_argument("--out", default="resilience.json")
+    sp.set_defaults(fn=cmd_resilience_report)
     return p
 
 

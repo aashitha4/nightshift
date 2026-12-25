@@ -25,7 +25,7 @@ from ..analyzers.red import first_anomaly_order, metric_anomalies
 from ..analyzers.traces import error_origins, slow_operations
 from ..bench.exporters import MetricSpec, topology
 from ..evidence import Evidence
-from .source import Row, TelemetrySource
+from .source import Row, SourceUnavailableError, TelemetrySource
 
 MAX_MINUTES = 60
 SEVERITIES = ("TRACE", "DEBUG", "INFO", "WARN", "WARNING", "ERROR", "ERR", "CRITICAL", "FATAL")
@@ -40,6 +40,16 @@ def runbooks() -> dict[str, Any]:
 
 class ToolError(ValueError):
     """Bad tool arguments; the message is safe to show to the caller."""
+
+
+class SourceDownError(ToolError):
+    """The backend behind a tool did not answer; the call may work later."""
+
+    def __init__(self, e: SourceUnavailableError):
+        super().__init__(f"{SOURCE_DOWN}: {e}")
+
+
+SOURCE_DOWN = "source unavailable"
 
 
 def _service_of(labels: dict[str, Any]) -> str | None:
@@ -183,10 +193,13 @@ class ObsTools:
         start, now = self._window(minutes)
         q = {"tool": "top_anomalies", "minutes": minutes}
         found = metric_anomalies(self.source.metrics(start, now), now, query=q)
-        graph = topology(self.source.spans(now - timedelta(minutes=15), now))
+        out = {"anomalies": [e.as_dict() for e in found[:limit]], "more": max(len(found) - limit, 0), "order": None}
+        try:
+            graph = topology(self.source.spans(now - timedelta(minutes=15), now))
+        except SourceUnavailableError:           # the anomalies stand without traces; only their order needs a graph
+            return {**out, "missing": ["traces"]}
         order = first_anomaly_order(found, graph["edges"], query=q)
-        return {"anomalies": [e.as_dict() for e in found[:limit]], "more": max(len(found) - limit, 0),
-                "order": order.as_dict() if order else None}
+        return {**out, "order": order.as_dict() if order else None}
 
     def trace_critical_path(self, service: str | None = None, minutes: int = 15) -> dict[str, Any]:
         """Where error chains start, and which operations got slower than in the baseline (with how much of a
@@ -226,7 +239,10 @@ class ObsTools:
         fn = TOOLS.get(tool)
         if fn is None:
             raise ToolError(f"unknown tool {tool!r}")
-        return getattr(self, fn)(**args)
+        try:
+            return getattr(self, fn)(**args)
+        except SourceUnavailableError as e:
+            raise SourceDownError(e) from None
 
 
 TOOLS = {name: name for name in ("get_alert", "list_metrics", "query_metric", "search_logs", "error_traces",

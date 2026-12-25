@@ -1,0 +1,20 @@
+# What NightShift may do to a running system. Every decision names the rule that made it.
+#   deny    never runs, whoever approves
+#   review  runs only if a person approves
+#   allow   runs once approved (by a person, or by the auto-approver used in CI)
+actions: [rollback_config_change, restart_deployment, scale_deployment]
+
+# Services an action may never touch: data stores (a restart loses or corrupts state) and the platform itself.
+protected:
+  data_store: [astronomy-db, valkey-cart, kafka, opensearch]
+  platform: [flagd, prometheus, jaeger, grafana, otel-collector, opamp-server, load-generator, chaos-mesh]
+
+# The model's stated confidence is a weak signal (on the training split it said 95% where it was right 71% of the
+# time), so this floor only catches answers with no verified evidence about the service (capped at 30%) and the
+# rule-based fallback (30%). The other rules do the real work.
+min_confidence: 0.6
+
+max_writes_per_incident: 1     # a second write on the same incident needs a person
+cooldown_s: 900                # between writes to the same service, across incidents
+max_replicas: 3
+approval_ttl_s: 600

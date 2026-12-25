@@ -1,16 +1,18 @@
 """Agent graph v0.
 
     triage -> [metrics, traces, logs, changes] (parallel) -> judge -> hypothesize (LLM) -> probe -> diagnose (LLM)
-           -> check
+           -> check [-> propose (LLM)]
 
 Tools crunch the numbers; the model reads short, citable facts and decides. Code verifies everything the model
 cites, and when the model is unavailable or over budget, the run falls back to the PageRank baseline and says so.
+The optional last step picks an action to propose. It never runs one: that is nightshift.remediation's job.
 """
 
 from __future__ import annotations
 
 import json
 import operator
+import time
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -21,6 +23,7 @@ from langgraph.graph import END, START, StateGraph
 from ..analyzers.traces import USERS
 from ..eval.baselines import anomaly_scores, personalized_pagerank
 from ..eval.verdict import MECHANISMS, Verdict
+from ..remediation.journal import crashpoint
 from .llm import ChatModel, LLMError
 from .toolbox import RecordingToolbox, ToolFailure
 from .tracing import RunTracer
@@ -68,6 +71,7 @@ class State(TypedDict, total=False):
     hypotheses: list[dict[str, Any]]
     verdict: dict[str, Any]
     check: dict[str, Any]
+    proposal: dict[str, Any] | None
     llm_calls: Annotated[list[dict[str, Any]], operator.add]
     errors: Annotated[list[str], operator.add]
     fallback: str | None
@@ -79,6 +83,7 @@ class Budget:
     llm_calls: int = 3
     max_output_tokens: int = 700
     digest_items: int = 40
+    wall_s: float = 1800.0
 
 
 @dataclass
@@ -89,6 +94,12 @@ class Run:
     tracer: RunTracer
     budget: Budget = field(default_factory=Budget)
     root: Any = None
+    propose: bool = False                       # also pick a remediation to propose
+    clock: Callable[[], float] = time.monotonic
+    started: float | None = None
+
+    def out_of_time(self) -> bool:
+        return self.started is not None and self.clock() - self.started > self.budget.wall_s
 
 
 # ---------------------------------------------------------------- helpers
@@ -98,6 +109,8 @@ def _evidence(result: Any) -> dict[str, dict[str, Any]]:
 
 
 def _call(run: Run, tool: str, **args: Any) -> Any:
+    if run.out_of_time():
+        raise ToolFailure(f"{tool}: wall-clock budget of {run.budget.wall_s:.0f} s used up", kind="budget")
     with run.tracer.span(f"execute_tool {tool}", **{"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": tool,
                                                      "nightshift.tool.args": json.dumps(args, sort_keys=True)}) as sp:
         out = run.tools.call(tool, **args)
@@ -107,6 +120,7 @@ def _call(run: Run, tool: str, **args: Any) -> Any:
 
 def _node(run: Run, name: str, fn: Callable[[State], dict[str, Any]]) -> Callable[[State], dict[str, Any]]:
     def wrapped(state: State) -> dict[str, Any]:
+        crashpoint(f"agent.{name}")
         with run.tracer.span(f"agent.{name}", parent=run.root, **{"nightshift.node": name}):
             try:
                 return fn(state)
@@ -118,7 +132,10 @@ def _node(run: Run, name: str, fn: Callable[[State], dict[str, Any]]) -> Callabl
 # ---------------------------------------------------------------- nodes
 def triage(run: Run, state: State) -> dict[str, Any]:
     alert = _call(run, "get_alert") or {}
-    graph = _call(run, "service_graph", minutes=15)
+    try:
+        graph = _call(run, "service_graph", minutes=15)
+    except ToolFailure as e:                        # no traces: go on with the alert and the other sources
+        return {"alert": alert, "services": [], "edges": [], "errors": [f"triage: {e}"]}
     services = sorted(s for s in graph.get("services", []) if s not in USERS)
     edges = [[e["from"], e["to"]] for e in graph.get("edges", []) if e["from"] not in USERS and e["to"] not in USERS]
     return {"alert": alert, "services": services, "edges": edges}
@@ -217,6 +234,8 @@ def _ask(run: Run, state: State, name: str, user: str, schema: dict[str, Any]) -
         raise LLMError("unavailable", "no model configured")
     if len(state.get("llm_calls", [])) >= run.budget.llm_calls:
         raise LLMError("budget", "LLM-call budget used up")
+    if run.out_of_time():
+        raise LLMError("budget", f"wall-clock budget of {run.budget.wall_s:.0f} s used up")
     messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]
     with run.tracer.span(f"chat {run.model.name}", **{"gen_ai.operation.name": "chat",
                                                       "gen_ai.request.model": run.model.name,
@@ -271,11 +290,15 @@ def probe(run: Run, state: State) -> dict[str, Any]:
     want = [x["probe"] for x in state.get("hypotheses", []) if "probe" in x] + [h["service"] for h in hyps]
     targets = list(dict.fromkeys(want))[:2]
     found: dict[str, dict[str, Any]] = {}
+    errors: list[str] = []
     for svc in targets:
-        found |= _evidence(_call(run, "trace_critical_path", service=svc, minutes=15))
-        found |= _evidence(_call(run, "log_patterns", service=svc, min_severity="INFO", minutes=15))
-        found |= _evidence(_call(run, "get_runbook", service=svc))
-    return {"evidence": found}
+        for tool, args in (("trace_critical_path", {"minutes": 15}),
+                           ("log_patterns", {"min_severity": "INFO", "minutes": 15}), ("get_runbook", {})):
+            try:
+                found |= _evidence(_call(run, tool, service=svc, **args))
+            except ToolFailure as e:                 # one missing source must not cost the others
+                errors.append(f"probe: {e}")
+    return {"evidence": found, **({"errors": errors} if errors else {})}
 
 
 def diagnose(run: Run, state: State) -> dict[str, Any]:
@@ -321,7 +344,7 @@ def diagnose(run: Run, state: State) -> dict[str, Any]:
 
 def _fallback(state: State) -> Verdict:
     """The PageRank baseline's answer from the candidates already computed, marked as degraded."""
-    cands = sorted(state.get("candidates", []), key=lambda r: (-r["pagerank"], r["service"]))
+    cands = sorted(state.get("candidates", []), key=lambda r: (-r["pagerank"], -r["score"], r["service"]))
     if not cands:
         return Verdict(escalate=True, rationale="model unavailable and nothing anomalous")
     top = cands[0]["service"]
@@ -346,6 +369,42 @@ def check(run: Run, state: State) -> dict[str, Any]:
     return {"verdict": v.model_dump(), "check": report}
 
 
+ACTION_HINTS = {
+    "rollback_config_change": "undo the most recent configuration change made to that service",
+    "restart_deployment": "replace that service's pods; clears a bad in-memory state, not a bad configuration",
+    "scale_deployment": "add one replica of that service; helps only when it is short of capacity",
+    "none": "no safe action fits; hand over to a person",
+}
+
+
+def propose(run: Run, state: State) -> dict[str, Any]:
+    """Pick one action for the service already named. The service and the evidence come from the checked verdict,
+    not from this answer. A degraded or escalated verdict proposes nothing."""
+    v = state.get("verdict", {})
+    if v.get("escalate") or not v.get("service") or state.get("fallback"):
+        return {"proposal": None}
+    ledger = state.get("evidence", {})
+    cited = [ledger[i] for i in v["evidence_ids"] if i in ledger]
+    changes = sorted((e for e in ledger.values() if e["kind"] == "changes"),
+                     key=lambda e: str(e["data"].get("time")), reverse=True)[:8]
+    book = next((e["data"] for e in ledger.values() if e["kind"] == "runbook" and e["service"] == v["service"]), {})
+    schema = {"type": "object", "additionalProperties": False, "required": ["reasoning", "action"], "properties": {
+        "reasoning": {"type": "string", "maxLength": 300}, "action": {"type": "string", "enum": list(ACTION_HINTS)}}}
+    user = (f"ALERT: {_alert_text(state.get('alert', {}))}\n\nDIAGNOSIS: {v['service']} / {v['mechanism']}\n\n"
+            f"EVIDENCE:\n{_facts(cited) or '-'}\n\nRECENT CHANGES (newest first):\n{_facts(changes) or '(none)'}\n\n"
+            f"RUNBOOK safe first moves for {v['service']}: {'; '.join(book.get('safe_actions', [])) or '-'}\n\n"
+            f"ACTIONS on {v['service']}: " + "; ".join(f"{k}: {t}" for k, t in ACTION_HINTS.items()) + "\n\n"
+            "Choose the one action most likely to end this incident. Policy and a person decide whether it runs.")
+    try:
+        parsed, rec = _ask(run, state, "action", user, schema)
+    except LLMError as e:
+        return {"proposal": None, "errors": [f"propose: {e}"]}
+    action = None if parsed["action"] == "none" else {
+        "action": parsed["action"], "service": v["service"], "evidence_ids": v["evidence_ids"],
+        "confidence": v["confidence"], "reason": parsed["reasoning"]}
+    return {"proposal": action, "llm_calls": [rec]}
+
+
 # ---------------------------------------------------------------- the graph
 SPECIALISTS = {"metrics": metrics_specialist, "traces": traces_specialist, "logs": logs_specialist,
                "changes": changes_specialist}
@@ -366,7 +425,12 @@ def build(run: Run, checkpointer: Any = None) -> Any:
     g.add_edge("hypothesize", "probe")
     g.add_edge("probe", "diagnose")
     g.add_edge("diagnose", "check")
-    g.add_edge("check", END)
+    if run.propose:
+        g.add_node("propose", _node(run, "propose", lambda s: propose(run, s)))
+        g.add_edge("check", "propose")
+        g.add_edge("propose", END)
+    else:
+        g.add_edge("check", END)
     return g.compile(checkpointer=checkpointer)
 
 
@@ -380,9 +444,12 @@ def investigate(run: Run, *, thread_id: str = "run", checkpointer: Any = None) -
         if snap.values and not snap.next and "check" in snap.values:
             return {**snap.values, "resumed": True}       # finished before the process died; nothing to redo
         resume = bool(snap.values) and bool(snap.next)
+    run.started = run.clock()
     with run.tracer.span("invoke_agent nightshift", **{"gen_ai.operation.name": "invoke_agent",
                                                        "gen_ai.agent.name": "nightshift", "nightshift.resumed": resume
                                                        }) as root:
         run.root = root
-        out = app.invoke(None if resume else {}, config)
+        # sync: a step's checkpoint is on disk before the next step starts, so a kill loses at most one step
+        extra = {"durability": "sync"} if checkpointer is not None else {}
+        out = app.invoke(None if resume else {}, config, **extra)
     return {**out, "resumed": resume}

@@ -12,11 +12,16 @@ from concurrent.futures import Future
 from typing import Any, Protocol
 
 from ..evidence import Signer, canonical
-from ..replay.tools import ObsTools, ToolError
+from ..replay.tools import SOURCE_DOWN, ObsTools, ToolError
 
 
 class ToolFailure(RuntimeError):
-    """A tool call that returned an error (bad arguments, unknown tool, tenant problem)."""
+    """A tool call that returned an error. kind: invalid (bad arguments, unknown tool, refused), transient (the
+    backend or the connection failed), dead_source (not tried, its circuit is open) or budget."""
+
+    def __init__(self, message: str, kind: str | None = None):
+        super().__init__(message)
+        self.kind = kind or ("transient" if SOURCE_DOWN in message else "invalid")
 
 
 class Toolbox(Protocol):
@@ -74,7 +79,12 @@ class McpToolbox:
             raise
 
     async def _call(self, tool: str, args: dict[str, Any]) -> Any:
-        r = await self._client.call_tool(tool, args)
+        import anyio
+        import httpx2
+        try:
+            r = await self._client.call_tool(tool, args)
+        except (httpx2.HTTPError, anyio.ClosedResourceError, anyio.BrokenResourceError, OSError) as e:
+            raise ToolFailure(f"{tool}: {type(e).__name__}", kind="transient") from e
         text = r.content[0].text if r.content else ""
         if r.is_error:
             raise ToolFailure(text[:300])
@@ -83,7 +93,11 @@ class McpToolbox:
     def call(self, tool: str, **args: Any) -> Any:
         fut = asyncio.run_coroutine_threadsafe(self._call(tool, {k: v for k, v in args.items() if v is not None}),
                                                self._loop)
-        return fut.result(timeout=300)
+        try:
+            return fut.result(timeout=600)
+        except TimeoutError:
+            fut.cancel()
+            raise ToolFailure(f"{tool}: no answer in 600 s", kind="transient") from None
 
     def close(self) -> None:
         try:
@@ -108,7 +122,7 @@ class RecordingToolbox:
 
         with self._lock:
             if len(self.log) >= self.max_calls:
-                raise ToolFailure(f"tool-call budget of {self.max_calls} used up")
+                raise ToolFailure(f"tool-call budget of {self.max_calls} used up", kind="budget")
             entry: dict[str, Any] = {"n": len(self.log) + 1, "tool": tool, "args": args}
             self.log.append(entry)
         t0 = time.perf_counter()

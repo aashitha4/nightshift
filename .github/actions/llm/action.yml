@@ -1,0 +1,59 @@
+# Fetch llama.cpp and Qwen3-4B (checksums pinned) and serve them on 127.0.0.1:8080.
+name: Serve Qwen3-4B on the runner's CPU
+description: Pinned llama.cpp build and GGUF model, cached between runs
+inputs:
+  threads:
+    description: CPU threads for llama-server (empty = all)
+    default: ""
+  nice:
+    description: niceness of llama-server; 19 lets everything else on the runner go first
+    default: "0"
+runs:
+  using: composite
+  steps:
+    - name: Pinned versions
+      shell: bash
+      run: |
+        cat >> "$GITHUB_ENV" <<'PINS'
+        LLAMA_TAG=b13368
+        LLAMA_SHA256=20bc773e5520fd593df1cd7f51d9845f4b7e565296fbda940db739727358ba83
+        MODEL_REPO=Qwen/Qwen3-4B-GGUF
+        MODEL_REVISION=bc640142c66e1fdd12af0bd68f40445458f3869b
+        MODEL_FILE=Qwen3-4B-Q4_K_M.gguf
+        MODEL_SHA256=7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5
+        PINS
+    - name: Cache llama.cpp and the model
+      uses: actions/cache@v4
+      with:
+        path: ~/llm
+        key: llm-b13368-7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5
+    - name: Fetch and check
+      shell: bash
+      run: |
+        mkdir -p ~/llm && cd ~/llm
+        if [ ! -f "llama-$LLAMA_TAG.tar.gz" ]; then
+          curl -fsSL --retry 5 -o "llama-$LLAMA_TAG.tar.gz" \
+            "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_TAG/llama-$LLAMA_TAG-bin-ubuntu-x64.tar.gz"
+        fi
+        echo "$LLAMA_SHA256  llama-$LLAMA_TAG.tar.gz" | sha256sum -c -
+        mkdir -p llama && tar -xzf "llama-$LLAMA_TAG.tar.gz" -C llama
+        if [ ! -f "$MODEL_FILE" ]; then
+          python -c "from huggingface_hub import hf_hub_download as d; import os; d(os.environ['MODEL_REPO'], os.environ['MODEL_FILE'], revision=os.environ['MODEL_REVISION'], local_dir='.', token=False)"
+        fi
+        echo "$MODEL_SHA256  $MODEL_FILE" | sha256sum -c -
+    - name: Start llama-server
+      shell: bash
+      run: |
+        bin=$(find ~/llm/llama -name llama-server -type f -print -quit)
+        [ -n "$bin" ] || { echo "::error::llama-server not found in the release archive"; exit 1; }
+        dir=$(dirname "$bin")
+        export LD_LIBRARY_PATH="$dir:${LD_LIBRARY_PATH:-}"
+        t="${{ inputs.threads }}"
+        nohup nice -n "${{ inputs.nice }}" "$bin" -m ~/llm/"$MODEL_FILE" --alias qwen3-4b -c 8192 -t "${t:-$(nproc)}" \
+          --parallel 1 --jinja --host 127.0.0.1 --port 8080 > llama-server.log 2>&1 &
+        for _ in $(seq 1 120); do
+          curl -fs http://127.0.0.1:8080/health > /dev/null && break
+          sleep 2
+        done
+        curl -fs http://127.0.0.1:8080/health || { tail -50 llama-server.log; exit 1; }
+        echo "llama-server is up"
