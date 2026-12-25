@@ -561,6 +561,56 @@ def cmd_resilience_sample(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_json(path: str) -> dict:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def cmd_train_episodes(args: argparse.Namespace) -> int:
+    from .train.data import split_episodes
+    print(",".join(split_episodes(_read_json(args.splits))))
+    return 0
+
+
+def cmd_train_pack(args: argparse.Namespace) -> int:
+    from .train.data import pack
+    n = pack(Path(args.bundles), Path(args.labels), _read_json(args.splits), Path(args.out), map(Path, args.add))
+    print(f"packed {n} into {args.out} ({Path(args.out).stat().st_size / 1e6:.1f} MB)")
+    return 0
+
+
+def cmd_train_sample(args: argparse.Namespace) -> int:
+    from .agent.llm import OpenAICompatible
+    from .train.data import sample
+    labels = _read_json(args.labels)
+    if args.limit:
+        labels = {e: labels[e] for e in sorted(labels)[::max(1, len(labels) // args.limit)][:args.limit]}
+    print(sample(Path(args.bundles), labels, Path(args.out), lambda k: OpenAICompatible(
+        args.model_url, args.model, temperature=args.temperature, seed=1000 + k), samples=args.samples,
+        hinted=args.hinted, workers=args.workers, deadline_s=args.hours * 3600, log=lambda s: print(s, flush=True)))
+    return 0
+
+
+def cmd_train_build(args: argparse.Namespace) -> int:
+    from .train.data import build, guard, markdown
+    splits, labels = _read_json(args.splits), {}
+    names = {p.parent.name for p in Path(args.samples).glob("*/*.json")}
+    guard(names, splits)                            # before any label is opened
+    for e in names:
+        d = _read_json(str(Path(args.labels) / f"{e}.json"))
+        labels[e] = {"service": d["root_cause_service"], "mechanism": d["mechanism"]}
+    stats = build(Path(args.samples), labels, splits, Path(args.out), cap=args.cap, use_hinted=not args.no_hinted)
+    print(markdown(stats))
+    return 0 if stats["examples"]["train"] else 1
+
+
+def cmd_train_stage(args: argparse.Namespace) -> int:
+    from .train.kaggle import stage
+    script = REPO_ROOT / "training" / "kaggle" / f"{args.job}.py"
+    print(*stage(args.job, args.user or "", Path(args.payload), script, Path(args.out),
+                 dict(kv.split("=", 1) for kv in args.env)))
+    return 0
+
+
 # --------------------------------------------------------------------------- parser
 
 
@@ -773,6 +823,48 @@ def make_parser() -> argparse.ArgumentParser:
     sp.add_argument("--labels", default=None, help="sealed labels, to score the diagnoses")
     sp.add_argument("--out", default="resilience.json")
     sp.set_defaults(fn=cmd_resilience_report)
+
+    tr = sub.add_parser("train", help="fine-tune the small model on a larger model's checked answers")
+    tsub = tr.add_subparsers(dest="cmd", required=True)
+    frozen = str(REPO_ROOT / "bench" / "splits" / "v1.json")
+    sp = tsub.add_parser("episodes", help="the train and validation incidents, by name")
+    sp.add_argument("--splits", default=frozen)
+    sp.set_defaults(fn=cmd_train_episodes)
+    sp = tsub.add_parser("pack", help="those incidents and their labels in one file (test incidents are refused)")
+    sp.add_argument("--bundles", default="bench/out", help="a folder with episodes/")
+    sp.add_argument("--labels", required=True)
+    sp.add_argument("--splits", default=frozen)
+    sp.add_argument("--add", nargs="*", default=[], help="extra files, e.g. the wheel")
+    sp.add_argument("--out", default="payload.tar.gz")
+    sp.set_defaults(fn=cmd_train_pack)
+    sp = tsub.add_parser("sample", help="the teacher works each packed incident several times as the full agent")
+    sp.add_argument("--bundles", required=True, help="the unpacked file")
+    sp.add_argument("--labels", required=True, help="labels.json from the unpacked file")
+    sp.add_argument("--out", default="samples")
+    sp.add_argument("--model-url", required=True)
+    sp.add_argument("--model", default="qwen3-30b-a3b")
+    sp.add_argument("--temperature", type=float, default=0.7)
+    sp.add_argument("--samples", type=int, default=8)
+    sp.add_argument("--hinted", type=int, default=2, help="tries with the answer given, for incidents never solved")
+    sp.add_argument("--workers", type=int, default=12)
+    sp.add_argument("--hours", type=float, default=8, help="start no new run after this long")
+    sp.add_argument("--limit", type=int, default=0, help="only this many incidents, spread over the list")
+    sp.set_defaults(fn=cmd_train_sample)
+    sp = tsub.add_parser("build", help="check the teacher's runs against the labels and write training examples")
+    sp.add_argument("--samples", required=True)
+    sp.add_argument("--labels", required=True)
+    sp.add_argument("--splits", default=frozen)
+    sp.add_argument("--cap", type=int, default=3, help="accepted runs per incident")
+    sp.add_argument("--no-hinted", action="store_true")
+    sp.add_argument("--out", default="data")
+    sp.set_defaults(fn=cmd_train_build)
+    sp = tsub.add_parser("stage", help="write the folders the Kaggle CLI uploads for one job")
+    sp.add_argument("--job", choices=["teacher", "student"], required=True)
+    sp.add_argument("--user", default=os.environ.get("KAGGLE_USERNAME"))
+    sp.add_argument("--payload", required=True)
+    sp.add_argument("--env", nargs="*", default=[], help="NAME=VALUE settings for the job")
+    sp.add_argument("--out", default="kaggle-job")
+    sp.set_defaults(fn=cmd_train_stage)
     return p
 
 

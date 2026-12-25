@@ -22,7 +22,8 @@ from ..replay.tools import ObsTools
 from .baselines import BASELINES
 from .verdict import Verdict
 
-AGENT_SYSTEMS = {"B2": "base model, full agent"}
+AGENT_SYSTEMS = {"B2": "base model, full agent", "B3": "30B teacher, full agent",
+                 "S1": "fine-tuned student, full agent"}
 SYSTEMS = {"B0": "most anomalous service", "B1": "PageRank RCA", **AGENT_SYSTEMS}
 
 

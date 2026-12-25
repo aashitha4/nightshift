@@ -1,0 +1,157 @@
+# Fine-tune the student. The GPU work runs as private Kaggle jobs on 2x T4; this workflow prepares the input, submits
+# the job, waits for it and checks what comes back. Kaggle gets training and validation incidents only.
+#
+#   teacher   Qwen3-30B-A3B works each training incident several times; accepted answers become the dataset
+#   student   QLoRA on Qwen3-4B with a teacher run's dataset; the adapter comes back as GGUF for llama.cpp
+#
+# Needs the KAGGLE_API_TOKEN secret and the KAGGLE_USERNAME variable (a phone-verified account).
+name: train
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        type: choice
+        options: [teacher, student]
+        default: teacher
+      teacher_run:
+        description: "student: the teacher run id whose dataset to train on"
+        default: ""
+      limit:
+        description: "teacher: only this many incidents (0 = all); use a few for a first check of the GPU job"
+        default: "0"
+      samples:
+        description: "teacher: investigations per incident"
+        default: "8"
+      max_steps:
+        description: "student: stop after this many steps (-1 = two epochs)"
+        default: "-1"
+      collect_only:
+        description: "do not submit; fetch the result of the job already on Kaggle"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: train
+  cancel-in-progress: false
+
+env:
+  KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+  KAGGLE_USERNAME: ${{ vars.KAGGLE_USERNAME }}
+  KERNEL: ${{ vars.KAGGLE_USERNAME }}/nightshift-${{ inputs.stage }}
+  STAGE: ${{ inputs.stage }}
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      NIGHTSHIFT_HF_REPO: ${{ vars.NIGHTSHIFT_HF_REPO }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Settings present
+        run: |
+          [ -n "$KAGGLE_API_TOKEN" ] || { echo "::error::add the KAGGLE_API_TOKEN secret"; exit 1; }
+          [ -n "$KAGGLE_USERNAME" ] || { echo "::error::add the KAGGLE_USERNAME variable"; exit 1; }
+          if [ "$STAGE" = student ] && [ -z "${{ inputs.teacher_run }}" ]; then
+            echo "::error::student needs teacher_run"; exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          pip install -e ".[bench,agent]" "kaggle==2.2.6" build
+          python -m build --wheel --outdir wheel
+      - name: Pull training and validation incidents and their labels
+        if: inputs.stage == 'teacher'
+        timeout-minutes: 20
+        run: |
+          names=$(nightshift train episodes)
+          nightshift bench pull --episodes "$names" --labels --out labels-store
+          if [ "${{ inputs.collect_only }}" != true ]; then nightshift bench pull --episodes "$names" --out bench/out; fi
+      - name: Prepare the teacher job
+        if: inputs.stage == 'teacher' && !inputs.collect_only
+        run: |
+          nightshift train pack --bundles bench/out --labels labels-store/labels --add wheel/*.whl --out payload.tar.gz
+          nightshift train stage --job teacher --payload payload.tar.gz \
+            --env "LIMIT=${{ inputs.limit }}" "SAMPLES=${{ inputs.samples }}" HOURS=4.5
+      - name: Prepare the student job
+        if: inputs.stage == 'student' && !inputs.collect_only
+        run: |
+          gh run download "${{ inputs.teacher_run }}" -R "$GITHUB_REPOSITORY" -n teacher-data -D data
+          wc -l data/*.jsonl
+          tar -czf payload.tar.gz data -C wheel $(ls wheel)
+          nightshift train stage --job student --payload payload.tar.gz --env "MAX_STEPS=${{ inputs.max_steps }}"
+      - name: Upload the input and submit the job
+        if: ${{ !inputs.collect_only }}
+        run: |
+          d="$KERNEL-input"
+          if kaggle datasets status "$d" > /dev/null 2>&1; then
+            kaggle datasets version -p kaggle-job/dataset -m "$GITHUB_SHA"
+          else
+            kaggle datasets create -p kaggle-job/dataset
+          fi
+          sleep 30
+          for _ in $(seq 1 40); do
+            s=$(kaggle datasets status "$d" 2>&1 || true); echo "$s"
+            case "$s" in *ready*|*READY*) break ;; esac
+            sleep 15
+          done
+          kaggle kernels push -p kaggle-job/kernel | tee push.log
+          grep -qi "successfully pushed" push.log || { echo "::error::Kaggle did not accept the job"; exit 1; }
+          sleep 60
+      - name: Wait for the job
+        run: |
+          while true; do
+            s=$(kaggle kernels status "$KERNEL" 2>&1 || true); echo "$(date -u +%H:%M) $s"
+            case "$s" in
+              *COMPLETE*|*complete*) exit 0 ;;
+              *ERROR*|*CANCEL*|*'"error"'*|*'"cancel'*) echo "::error::the Kaggle job failed"; exit 1 ;;
+            esac
+            sleep 60
+          done
+      - name: Fetch the output
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p kaggle-out
+          kaggle kernels output "$KERNEL" -p kaggle-out || true
+          ls -l kaggle-out
+          for f in kaggle-out/*.tar.gz; do [ -f "$f" ] && tar -xzf "$f"; done
+          tail -c 3000 kaggle-out/*.log || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: kaggle-output
+          path: kaggle-out
+      - name: Check the teacher's answers and build the dataset
+        if: inputs.stage == 'teacher'
+        run: |
+          nightshift train build --samples samples --labels labels-store/labels --out data | tee table.md
+          cat table.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: inputs.stage == 'teacher'
+        with:
+          name: teacher-data
+          path: data
+      - name: Convert the adapter for llama.cpp
+        if: inputs.stage == 'student'
+        run: |
+          bash infra/scripts/lora-to-gguf.sh adapter adapter/adapter.gguf
+          python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json
+          t = json.load(open("adapter/training.json"))
+          print(f"{t['examples']} examples, {t['minutes']} min on {t['gpus']} GPU(s) in {t['precision']}, "
+                f"validation loss {t['eval_loss_before']} -> {t['eval_loss_after']}")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: inputs.stage == 'student'
+        with:
+          name: adapter
+          path: adapter

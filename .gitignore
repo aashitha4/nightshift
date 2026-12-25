@@ -17,3 +17,7 @@ bench/out/
 
 # obs-mcp local issuer clients and their secrets
 .nightshift/
+
+# training runs
+smoke/
+kaggle-job/

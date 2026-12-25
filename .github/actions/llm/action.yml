@@ -8,6 +8,9 @@ inputs:
   nice:
     description: niceness of llama-server; 19 lets everything else on the runner go first
     default: "0"
+  lora:
+    description: optional LoRA adapter (GGUF) applied on top of the same base file
+    default: ""
 runs:
   using: composite
   steps:
@@ -49,8 +52,13 @@ runs:
         dir=$(dirname "$bin")
         export LD_LIBRARY_PATH="$dir:${LD_LIBRARY_PATH:-}"
         t="${{ inputs.threads }}"
+        lora=()
+        if [ -n "${{ inputs.lora }}" ]; then
+          [ -f "${{ inputs.lora }}" ] || { echo "::error::no adapter at ${{ inputs.lora }}"; exit 1; }
+          lora=(--lora "$(realpath "${{ inputs.lora }}")")
+        fi
         nohup nice -n "${{ inputs.nice }}" "$bin" -m ~/llm/"$MODEL_FILE" --alias qwen3-4b -c 8192 -t "${t:-$(nproc)}" \
-          --parallel 1 --jinja --host 127.0.0.1 --port 8080 > llama-server.log 2>&1 &
+          --parallel 1 --jinja "${lora[@]}" --host 127.0.0.1 --port 8080 > llama-server.log 2>&1 &
         for _ in $(seq 1 120); do
           curl -fs http://127.0.0.1:8080/health > /dev/null && break
           sleep 2

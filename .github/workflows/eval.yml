@@ -22,6 +22,9 @@ on:
       regrade_run:
         description: "optional: an earlier eval run id; regrade its stored runs and rebuild the site, no new runs"
         default: ""
+      adapter_run:
+        description: "optional: a train run id; evaluate its fine-tuned model (S1) on validation and test incidents only"
+        default: ""
 
 permissions:
   contents: read
@@ -44,9 +47,12 @@ jobs:
 
   agent:
     needs: plan
-    if: inputs.regrade_run == ''
+    if: inputs.regrade_run == '' || inputs.adapter_run != ''
     runs-on: ubuntu-latest
     timeout-minutes: 240
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -61,14 +67,30 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: pip install -e ".[bench,agent]"
+      - name: Pull the incidents the fine-tuned model never trained on (no labels)
+        if: inputs.adapter_run != ''
+        timeout-minutes: 15
+        run: nightshift bench pull --episodes "$(jq -r '[.episodes | to_entries[] | select(.value.split != "train") | .key] | join(",")' bench/splits/v1.json)" --out bench/out
+      - name: The fine-tuned adapter
+        if: inputs.adapter_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "${{ inputs.adapter_run }}" -R "$GITHUB_REPOSITORY" -n adapter -D adapter
+          ls -l adapter
       - name: Pull the wave's bundles (no labels)
+        if: inputs.adapter_run == ''
         timeout-minutes: 15
         run: for w in $(echo "${{ inputs.wave }}" | tr ',' ' '); do nightshift bench pull --wave "$w" --out bench/out; done
       - uses: ./.github/actions/llm
-      - name: Investigate (B2, base Qwen3-4B, full agent)
+        with:
+          lora: ${{ inputs.adapter_run != '' && 'adapter/adapter.gguf' || '' }}
+      - name: Investigate (B2 = base Qwen3-4B, S1 = with the fine-tuned adapter)
         timeout-minutes: 200
+        env:
+          SYSTEM: ${{ inputs.adapter_run != '' && 'S1' || 'B2' }}
         run: |
-          nightshift eval run --system B2 --bundles bench/out --out runs --model-url http://127.0.0.1:8080 \
+          nightshift eval run --system "$SYSTEM" --bundles bench/out --out runs --model-url http://127.0.0.1:8080 \
             --model qwen3-4b --trials "${{ inputs.trials }}" --shard "${{ matrix.shard }}" --of "${{ inputs.shards }}"
       - name: Summary
         if: always()
@@ -76,7 +98,7 @@ jobs:
           {
             echo "### shard ${{ matrix.shard }}"
             echo '```'
-            ls runs/B2 2>/dev/null | wc -l | xargs echo "runs:"
+            ls runs/B2 runs/S1 2>/dev/null | wc -l | xargs echo "runs:"
             grep -c "prompt eval time" llama-server.log | xargs echo "model calls:"
             tail -5 llama-server.log
             echo '```'
@@ -86,7 +108,7 @@ jobs:
         with:
           name: runs-b2-${{ matrix.shard }}
           path: |
-            runs/B2
+            runs
             llama-server.log
           if-no-files-found: warn
 
@@ -121,19 +143,16 @@ jobs:
         if: inputs.regrade_run == ''
         run: nightshift eval run --system B0,B1 --bundles bench/out --out runs --trials "${{ inputs.trials }}"
       - uses: actions/download-artifact@v4
-        if: inputs.regrade_run == ''
+        if: inputs.regrade_run == '' || inputs.adapter_run != ''
         with:
           pattern: runs-b2-*
           path: agent-runs
       - name: Merge the agent's runs
-        if: inputs.regrade_run == ''
+        if: inputs.regrade_run == '' || inputs.adapter_run != ''
         run: |
-          mkdir -p runs/B2
-          for d in agent-runs/*/; do
-            [ -d "$d/runs/B2" ] && cp -r "$d"/runs/B2/* runs/B2/ || true
-            [ -d "$d/B2" ] && cp -r "$d"/B2/* runs/B2/ || true
-          done
-          ls runs/B2 | wc -l | xargs echo "agent runs:"
+          mkdir -p runs
+          for d in agent-runs/*/runs; do cp -r "$d"/. runs/; done
+          for s in runs/*/; do echo "$s $(ls "$s" | wc -l)"; done
       - name: Pull the sealed labels (grading only)
         run: for w in $(echo "${{ inputs.wave }}" | tr ',' ' '); do nightshift bench pull --wave "$w" --labels --out labels-store; done
       - name: Add new episodes to the frozen splits (commit bench/splits/v1.json from the artifact)
