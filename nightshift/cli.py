@@ -301,12 +301,20 @@ def cmd_bench_pull(args: argparse.Namespace) -> int:
         return 2
     repo = resolve_repo(repo, HfApi(token=token))
     prefix = f"w{args.wave:02d}-"
+    sub = "labels" if args.labels else "episodes"
+    if args.episodes:                       # only these: many jobs each pulling whole waves get rate-limited
+        wanted = args.episodes.split(",")
+        repo = f"{repo}-labels" if args.labels else repo
+        snapshot_download(repo_id=repo, repo_type="dataset", local_dir=args.out, token=token,
+                          allow_patterns=[f"{sub}/{e}.json" if args.labels else f"{sub}/{e}/*" for e in wanted])
+        got = [e for e in wanted if (Path(args.out) / sub / (f"{e}.json" if args.labels else e)).exists()]
+        print(f"pulled {len(got)} of {len(wanted)} {sub} from hf://datasets/{repo} into {args.out}")
+        return 0 if len(got) == len(wanted) else 1
     if args.labels:
         repo, pattern = f"{repo}-labels", f"labels/{prefix}*.json"
     else:
         pattern = f"episodes/{prefix}*/*"
     snapshot_download(repo_id=repo, repo_type="dataset", allow_patterns=[pattern], local_dir=args.out, token=token)
-    sub = "labels" if args.labels else "episodes"
     n = len(list((Path(args.out) / sub).glob(f"{prefix}*")))
     print(f"pulled {n} {sub} of wave {args.wave} from hf://datasets/{repo} into {args.out}")
     return 0 if n else 1
@@ -541,7 +549,16 @@ def cmd_resilience_report(args: argparse.Namespace) -> int:
     res = summarise(load_results(Path(args.runs)), Path(args.labels) if args.labels else None)
     Path(args.out).write_text(json.dumps(res, indent=1), encoding="utf-8")
     print(markdown(res))
+    if not res["runs"] or (args.expect is not None and res["runs"] != args.expect):
+        print(f"✗ {res['runs']} runs found, expected {args.expect or 'some'}", file=sys.stderr)
+        return 1                            # no data is not "no duplicates"
     return 1 if res["duplicate_writes"] else 0
+
+
+def cmd_resilience_sample(args: argparse.Namespace) -> int:
+    from .eval.resilience import pick
+    print(",".join(pick(json.loads(Path(args.splits).read_text(encoding="utf-8"))["episodes"], args.episodes)))
+    return 0
 
 
 # --------------------------------------------------------------------------- parser
@@ -631,6 +648,7 @@ def make_parser() -> argparse.ArgumentParser:
     sp.add_argument("--wave", type=int, default=1)
     sp.add_argument("--out", default="bench/out")
     sp.add_argument("--labels", action="store_true", help="the sealed labels instead (for grading only)")
+    sp.add_argument("--episodes", default=None, help="comma list: only these episodes, from any wave")
     sp.add_argument("--hf-repo", default=None, help="HF dataset repo (or NIGHTSHIFT_HF_REPO); needs HF_TOKEN")
     sp.set_defaults(fn=cmd_bench_pull)
     sp = bsub.add_parser("split", help="assign labelled episodes to the frozen train/validation/test splits")
@@ -745,7 +763,12 @@ def make_parser() -> argparse.ArgumentParser:
     sp.add_argument("--scenario", required=True)
     sp.add_argument("--state", required=True)
     sp.set_defaults(fn=cmd_resilience_child)
+    sp = rsub.add_parser("sample", help="the episodes a run of this size uses, by name")
+    sp.add_argument("--splits", default=str(REPO_ROOT / "bench" / "splits" / "v1.json"))
+    sp.add_argument("--episodes", type=int, default=12)
+    sp.set_defaults(fn=cmd_resilience_sample)
     sp = rsub.add_parser("report", help="the resilience table; fails if any write was made twice")
+    sp.add_argument("--expect", type=int, default=None, help="fail unless exactly this many runs are there")
     sp.add_argument("--runs", default="runs/resilience")
     sp.add_argument("--labels", default=None, help="sealed labels, to score the diagnoses")
     sp.add_argument("--out", default="resilience.json")

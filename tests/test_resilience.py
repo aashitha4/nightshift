@@ -116,3 +116,17 @@ def test_suite_with_real_kills_makes_every_write_exactly_once(bench, tmp_path, n
     twice = json.loads(json.dumps(case))
     twice["writes"] *= 2
     assert summarise([twice])["duplicate_writes"] == writes       # the table can say no
+
+
+def test_a_report_without_all_its_runs_fails(tmp_path, capsys):
+    from nightshift.cli import main
+    out = ["--out", str(tmp_path / "r.json")]
+    assert main(["resilience", "report", "--runs", str(tmp_path), *out]) == 1
+    case = {"episode": "e", "scenario": "none", "starts": [{"seconds": 1}], "result": None, "writes": [],
+            "killed": False}
+    (tmp_path / "case.json").write_text(json.dumps(case))
+    assert main(["resilience", "report", "--runs", str(tmp_path), *out]) == 0
+    assert main(["resilience", "report", "--runs", str(tmp_path), "--expect", "2", *out]) == 1
+    capsys.readouterr()
+    assert main(["resilience", "sample", "--episodes", "3"]) == 0
+    assert len(set(capsys.readouterr().out.strip().split(","))) == 3

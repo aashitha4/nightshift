@@ -52,9 +52,9 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: pip install -e ".[bench,agent]"
-      - name: Pull the bundles (no labels)
+      - name: Pull the sampled bundles (no labels)
         timeout-minutes: 15
-        run: for w in 1 2; do nightshift bench pull --wave "$w" --out bench/out; done
+        run: nightshift bench pull --episodes "$(nightshift resilience sample --episodes "$EPISODES")" --out bench/out
       - uses: ./.github/actions/llm
       - name: Run this shard
         timeout-minutes: 210
@@ -76,6 +76,7 @@ jobs:
     env:
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
       NIGHTSHIFT_HF_REPO: ${{ vars.NIGHTSHIFT_HF_REPO }}
+      EPISODES: ${{ inputs.episodes }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -87,12 +88,15 @@ jobs:
           pattern: resilience-*
           path: cases
       - name: Pull the sealed labels (grading only)
-        run: for w in 1 2; do nightshift bench pull --wave "$w" --labels --out labels-store; done
+        run: nightshift bench pull --labels --episodes "$(nightshift resilience sample --episodes "$EPISODES")" --out labels-store
       - name: The table
         run: |
           set -o pipefail
-          nightshift resilience report --runs cases --labels labels-store/labels --out resilience.json | tee table.md
-          cat table.md >> "$GITHUB_STEP_SUMMARY"
+          nightshift resilience report --runs cases --labels labels-store/labels --out resilience.json \
+            --expect "$((EPISODES * 11))" | tee table.md
+      - name: Summary
+        if: always()
+        run: cat table.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

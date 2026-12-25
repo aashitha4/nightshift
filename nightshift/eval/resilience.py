@@ -19,6 +19,7 @@ import subprocess
 import sys
 import time
 from collections import defaultdict
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -181,10 +182,14 @@ def child(bundles: Path, episode: str, scenario: str, state: Path, *, model_url:
 
 
 # ---------------------------------------------------------------- the suite
+def pick(names: Iterable[str], count: int) -> list[str]:
+    """A fixed pseudo-random sample of episodes, chosen by name only."""
+    return sorted(names, key=lambda e: hashlib.sha256(f"resilience:{e}".encode()).hexdigest())[:count]
+
+
 def sample(bundles: Path, count: int) -> list[str]:
-    """A fixed pseudo-random sample of alerting episodes, chosen by name only."""
     from .runner import episodes
-    return sorted(episodes(bundles), key=lambda e: hashlib.sha256(f"resilience:{e}".encode()).hexdigest())[:count]
+    return pick(episodes(bundles), count)
 
 
 def _run_case(bundles: Path, out: Path, episode: str, name: str, extra: list[str], timeout_s: float) -> dict[str, Any]:
