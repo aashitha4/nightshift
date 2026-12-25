@@ -38,7 +38,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--model", default=MODEL)
     p.add_argument("--revision", default=REVISION)
     p.add_argument("--epochs", type=float, default=2)
-    p.add_argument("--max-steps", type=int, default=-1)
+    p.add_argument("--max-steps", type=int, default=-1,
+                   help="a short trial: no checkpoints, validate before and after")
     p.add_argument("--rank", type=int, default=16)
     p.add_argument("--lr", type=float, default=1e-4)
     p.add_argument("--accumulate", type=int, default=4)
@@ -63,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
     if longest > a.max_length:                       # truncation would cut the answer off
         raise SystemExit(f"longest example has {longest} tokens, more than --max-length {a.max_length}")
     when = {"eval_strategy": "epoch", "load_best_model_at_end": True, "metric_for_best_model": "eval_loss",
-            "greater_is_better": False} if held is not None else {}
+            "greater_is_better": False} if held is not None and a.max_steps < 0 else {}
     args = SFTConfig(
         output_dir=str(Path(a.out) / "checkpoints"), num_train_epochs=a.epochs, max_steps=a.max_steps,
         per_device_train_batch_size=1, per_device_eval_batch_size=1, gradient_accumulation_steps=a.accumulate,
@@ -71,7 +72,8 @@ def main(argv: list[str] | None = None) -> int:
         max_grad_norm=1.0, max_length=a.max_length, completion_only_loss=True, packing=False,
         fp16=gpu and not bf16, bf16=bf16, use_cpu=not gpu, gradient_checkpointing=gpu,
         gradient_checkpointing_kwargs={"use_reentrant": False} if gpu else None,
-        logging_steps=5, save_strategy="epoch", save_total_limit=2, report_to="none", seed=a.seed,
+        logging_steps=5, save_strategy="epoch" if a.max_steps < 0 else "no",
+        save_total_limit=2, report_to="none", seed=a.seed,
         model_init_kwargs={"revision": a.revision, "dtype": half if gpu else torch.float32}, **when)
     quant = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_use_double_quant=True,
                                bnb_4bit_compute_dtype=half) if gpu else None

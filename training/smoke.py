@@ -1,4 +1,4 @@
-"""The whole training path on a tiny random model and a CPU: sample, build, train, and later ask the served result.
+"""The whole training path on Qwen3-0.6B and a CPU: sample, build, train, and later ask the served result.
 
     python -m training.smoke data      # two synthetic incidents, a rule as the teacher -> smoke/data
     python -m training.smoke ask URL   # the agent runs against the served model; every answer must be well formed
@@ -32,7 +32,7 @@ def data() -> None:
 
 def ask(url: str) -> None:
     paths = run_eval("S1", ROOT / "bench", ROOT / "eval", kind="local",
-                     model_factory=lambda k: OpenAICompatible(url, "tiny", timeout_s=120, retries=0))
+                     model_factory=lambda k: OpenAICompatible(url, "small", timeout_s=300, retries=0))
     for p in paths:
         run = json.loads(p.read_text())
         print(run["episode"], run["verdict"]["service"], run["verdict"]["mechanism"], "fallback:", run["fallback"],

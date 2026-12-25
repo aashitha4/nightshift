@@ -1,4 +1,4 @@
-# The training path end to end on a tiny random Qwen3 and a CPU: build data, train a LoRA, convert it, serve it with
+# The training path end to end on Qwen3-0.6B and a CPU: build data, train a LoRA, convert it, serve it with
 # llama.cpp on its base model, and let the agent use it. It proves the pieces fit before any GPU time is spent.
 name: train-smoke
 
@@ -20,7 +20,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      TINY: trl-internal-testing/tiny-Qwen3ForCausalLM
+      SMALL: Qwen/Qwen3-0.6B
+      REVISION: c1899de289a04d12100db370d81485cdf75e47ca
       LLAMA_TAG: b13368
       LLAMA_SHA256: 20bc773e5520fd593df1cd7f51d9845f4b7e565296fbda940db739727358ba83
       LLAMA_SRC: /tmp/llama.cpp
@@ -45,21 +46,21 @@ jobs:
         run: python -m training.smoke data
       - name: Train
         run: |
-          python -c "from huggingface_hub import snapshot_download as d; d('$TINY', local_dir='smoke/tiny')"
-          python -m nightshift.train.sft --data smoke/data --out smoke/adapter --model smoke/tiny --revision main \
-            --max-length 8192 --lr 1e-2 --max-steps 60 --accumulate 1
-          python -c "import json; t = json.load(open('smoke/adapter/training.json')); assert t['eval_loss_after'] < t['eval_loss_before'] - 0.1, t; print(t['eval_loss_before'], '->', t['eval_loss_after'])"
+          python -c "from huggingface_hub import snapshot_download as d; d('$SMALL', revision='$REVISION', local_dir='smoke/base')"
+          python -m nightshift.train.sft --data smoke/data --out smoke/adapter --model smoke/base --revision main \
+            --lr 1e-3 --max-steps 10 --accumulate 1
+          python -c "import json; t = json.load(open('smoke/adapter/training.json')); assert t['eval_loss_after'] < 0.8 * t['eval_loss_before'], t; print(t['eval_loss_before'], '->', t['eval_loss_after'])"
       - name: Convert
         run: |
-          bash infra/scripts/lora-to-gguf.sh smoke/adapter smoke/adapter.gguf smoke/tiny
-          python "$LLAMA_SRC/convert_hf_to_gguf.py" smoke/tiny --outtype f16 --outfile smoke/tiny.gguf
+          bash infra/scripts/lora-to-gguf.sh smoke/adapter smoke/adapter.gguf smoke/base
+          python "$LLAMA_SRC/convert_hf_to_gguf.py" smoke/base --outtype q8_0 --outfile smoke/base.gguf
       - name: Serve base + adapter with the pinned llama.cpp, and let the agent use it
         run: |
           curl -fsSL --retry 5 -o llama.tar.gz "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_TAG/llama-$LLAMA_TAG-bin-ubuntu-x64.tar.gz"
           echo "$LLAMA_SHA256  llama.tar.gz" | sha256sum -c -
           mkdir -p llama && tar -xzf llama.tar.gz -C llama
           bin=$(find llama -name llama-server -type f -print -quit)
-          LD_LIBRARY_PATH=$(dirname "$bin") nohup "$bin" -m smoke/tiny.gguf --lora smoke/adapter.gguf --alias tiny \
+          LD_LIBRARY_PATH=$(dirname "$bin") nohup "$bin" -m smoke/base.gguf --lora smoke/adapter.gguf --alias small \
             -c 8192 --parallel 1 --jinja --host 127.0.0.1 --port 8080 > llama-server.log 2>&1 &
           for _ in $(seq 1 30); do curl -fs http://127.0.0.1:8080/health > /dev/null && break; sleep 1; done
           curl -fs http://127.0.0.1:8080/lora-adapters | tee /dev/stderr | grep -q adapter

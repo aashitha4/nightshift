@@ -40,7 +40,7 @@ interface** · **grade outcomes, not transcripts** · **escalation is a valid an
 | **Analyzers** | Robust z-scores on RED and saturation signals, change points, first-anomaly order on the call graph, log templates, trace error origins and slow operations | ✅ built |
 | **Agent** | LangGraph investigation: triage, parallel specialists (metrics, traces, logs, changes), a code-based judge, hypotheses, a probe, a verdict with guided decoding, a citation check; fallback, budgets, checkpoints, OpenTelemetry spans | ✅ built, runs on base Qwen3-4B |
 | **Remediation** | A rule-based policy engine, signed approvals, an executor that writes exactly once, and an SLO check that the system recovered; a nightly live closed loop | ✅ built |
-| **Model** | An open teacher model; rejection-sampling distillation into Qwen3-4B; then GRPO with rewards computed from the sealed labels | ✅ distillation pipeline built and tested end to end on a tiny model; the full-size run and GRPO not done yet |
+| **Model** | An open teacher model; rejection-sampling distillation into Qwen3-4B; then GRPO with rewards computed from the sealed labels | ✅ distillation pipeline built and tested end to end on Qwen3-0.6B; the full-size run and GRPO not done yet |
 | **Incident memory** | Hybrid retrieval over runbooks and postmortems (BM25 + dense + RRF + cross-encoder), with its own retrieval eval | not built yet |
 | **Evaluation** | Several systems (classic RCA baselines, a DSPy-optimized prompt baseline, the trained model), repeated trials, pass^k, confidence intervals, calibration, an unseen-fault-family split, red-team and resilience suites | ✅ runner, graders, two classic baselines, the unseen-family split and the resilience suite built; DSPy baseline, trained model, calibration and red-team suites not built yet |
 | **Serving** | vLLM vs llama.cpp, FP16/AWQ/GGUF, speculative decoding, an "incident storm" load test | not built yet |
@@ -369,7 +369,7 @@ nightshift train build --samples samples --labels labels-store/labels --out data
 python -m nightshift.train.sft --data data --out adapter   # needs a GPU for the 4B model
 ```
 
-`train.yml` runs both GPU stages as private Kaggle jobs. `train-smoke.yml` runs the whole path on a tiny model and a
+`train.yml` runs both GPU stages as private Kaggle jobs. `train-smoke.yml` runs the whole path on Qwen3-0.6B and a
 CPU (sample, build, train, convert, serve, let the agent use it), so mistakes show up before GPU time is spent.
 
 ## Engineering notes
