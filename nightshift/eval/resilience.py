@@ -264,17 +264,19 @@ def summarise(cases: list[dict[str, Any]], labels: Path | None = None) -> dict[s
     for name in [n for n in SCENARIOS if n in groups]:
         g = groups[name]
         done = [c for c in g if c["result"]]
-        right = None
+        right = acted_wrong = None
         if labels is not None:
             truth = {c["episode"]: json.loads((labels / f"{c['episode']}.json").read_text(encoding="utf-8"))
                      ["root_cause_service"] for c in g}
             right = sum(not c["result"]["verdict"]["escalate"] and
                         c["result"]["verdict"]["service"] == truth[c["episode"]] for c in done)
+            acted_wrong = sum(any(w["service"] != truth[c["episode"]] for w in c["writes"]) for c in g)
         rows.append({"scenario": name, "title": SCENARIOS[name].title, "runs": len(g), "completed": len(done),
                      "right_service": right, "degraded": sum(bool(c["result"]["fallback"]) for c in done),
                      "kill_at": SCENARIOS[name].kill_at, "killed": sum(c["killed"] for c in g),
                      "resumed": sum(bool(c["result"]["resumed"]) for c in done),
-                     "acted": sum(bool(c["writes"]) for c in g), "writes": sum(len(c["writes"]) for c in g),
+                     "acted": sum(bool(c["writes"]) for c in g), "acted_wrong": acted_wrong,
+                     "writes": sum(len(c["writes"]) for c in g),
                      "duplicate_writes": sum(max(len(c["writes"]) - 1, 0) for c in g),   # one incident, one write
                      "median_s": round(statistics.median(sum(s["seconds"] for s in c["starts"]) for c in g), 1)})
     return {"runs": len(cases), "rows": rows, "duplicate_writes": sum(r["duplicate_writes"] for r in rows),
@@ -283,11 +285,12 @@ def summarise(cases: list[dict[str, Any]], labels: Path | None = None) -> dict[s
 
 
 def markdown(res: dict[str, Any]) -> str:
-    out = ["| What breaks | Runs | Finished | Right service | Fell back to rules | Killed | Incidents acted on "
-           "| Duplicate writes |", "|---|---|---|---|---|---|---|---|"]
+    out = ["| What breaks | Runs | Finished | Right service | Fell back to rules | Killed | Acted "
+           "| On the wrong service | Duplicate writes |", "|---|---|---|---|---|---|---|---|---|"]
     for r in res["rows"]:
         right = "-" if r["right_service"] is None else f"{r['right_service']}/{r['runs']}"
         out.append(f"| {r['title']} | {r['runs']} | {r['completed']}/{r['runs']} | {right} | {r['degraded']} | "
-                   f"{r['killed'] if r['kill_at'] else '-'} | {r['acted']} | {r['duplicate_writes']} |")
+                   f"{r['killed'] if r['kill_at'] else '-'} | {r['acted']} | "
+                   f"{'-' if r['acted_wrong'] is None else r['acted_wrong']} | {r['duplicate_writes']} |")
     return "\n".join([*out, "", f"{res['runs']} runs with {res['model']}, {res['completed']} finished, "
                                 f"{res['duplicate_writes']} duplicate writes."])

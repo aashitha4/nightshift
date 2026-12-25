@@ -38,10 +38,11 @@ interface** · **grade outcomes, not transcripts** · **escalation is a valid an
 | **NightShift-Bench** | Labelled incidents recorded on throwaway clusters across up to 20 parallel GitHub Actions jobs, published to a private Hugging Face dataset with frozen splits, a [datasheet](docs/DATASHEET.md) and tagged releases | ✅ recorder, splits and releases built |
 | **obs-mcp** | Remote MCP server: Streamable HTTP, OAuth (audience, expiry, scopes), tenant isolation, signed evidence, the same tools over live clusters and recordings | ✅ built |
 | **Analyzers** | Robust z-scores on RED and saturation signals, change points, first-anomaly order on the call graph, log templates, trace error origins and slow operations | ✅ built |
-| **Agent** | LangGraph investigation: triage, parallel specialists (metrics, traces, logs, changes), a code-based judge, hypotheses, a probe, a verdict with guided decoding, a citation check; fallback, budgets, checkpoints, OpenTelemetry spans | ✅ v0 built, runs on base Qwen3-4B; policy engine, approval gate, executor and SLO check not built yet |
+| **Agent** | LangGraph investigation: triage, parallel specialists (metrics, traces, logs, changes), a code-based judge, hypotheses, a probe, a verdict with guided decoding, a citation check; fallback, budgets, checkpoints, OpenTelemetry spans | ✅ built, runs on base Qwen3-4B |
+| **Remediation** | A rule-based policy engine, signed approvals, an executor that writes exactly once, and an SLO check that the system recovered; a nightly live closed loop | ✅ built |
 | **Model** | An open teacher model; rejection-sampling distillation into Qwen3-4B; then GRPO with rewards computed from the sealed labels | not built yet |
 | **Incident memory** | Hybrid retrieval over runbooks and postmortems (BM25 + dense + RRF + cross-encoder), with its own retrieval eval | not built yet |
-| **Evaluation** | Several systems (classic RCA baselines, a DSPy-optimized prompt baseline, the trained model), repeated trials, pass^k, confidence intervals, calibration, an unseen-fault-family split, red-team and resilience suites | ✅ runner, graders, two classic baselines and the unseen-family split built; DSPy baseline, trained model, calibration and red-team suites not built yet |
+| **Evaluation** | Several systems (classic RCA baselines, a DSPy-optimized prompt baseline, the trained model), repeated trials, pass^k, confidence intervals, calibration, an unseen-fault-family split, red-team and resilience suites | ✅ runner, graders, two classic baselines, the unseen-family split and the resilience suite built; DSPy baseline, trained model, calibration and red-team suites not built yet |
 | **Serving** | vLLM vs llama.cpp, FP16/AWQ/GGUF, speculative decoding, an "incident storm" load test | not built yet |
 | **Showcase** | Incident Theater on GitHub Pages: replays of every run, plus a small model running in the browser (WebLLM) | ✅ [site live](https://aashitha4.github.io/nightshift/); in-browser model not built yet |
 
@@ -57,6 +58,9 @@ interface** · **grade outcomes, not transcripts** · **escalation is a valid an
 | Analyzers on the 14 real incidents (replayed at the moment of the alert) | true root cause is the most anomalous service in **7/14** and in the top 3 in **13/14**; 116 citable facts |
 | obs-mcp conformance (CI, real HTTP) | the same 17 tool calls give identical answers live and replayed; a tenant probing another tenant's services through every tool gets **zero rows** |
 | Agent on base Qwen3-4B vs classic RCA (217 incidents, [eval run](https://github.com/aashitha4/nightshift/actions/runs/51242148022)) | root-cause service right in **68%** of incidents vs 41% for PageRank and 35% for the most anomalous service (McNemar p < 0.001); **63%** on the held-out test split, **53%** on fault families it never saw in development; every cited id verified |
+
+| Live closed loop, model on the same runner (3 chosen faults) | **2 of 3 fixed by the agent alone**: right service, rollback allowed by policy, SLOs clean about 4 minutes after the write. On the third it blamed the wrong service, so its rollback had nothing to undo ([run](https://github.com/aashitha4/nightshift/actions/runs/51789929031)) |
+| Agent under failures (12 recorded incidents × 11 scenarios, 60 real process kills or repeat deliveries) | **132/132** runs finished, **0 duplicate writes** ([run](https://github.com/aashitha4/nightshift/actions/runs/51793486294)) |
 
 ## Fault injection
 
@@ -195,6 +199,7 @@ nightshift mcp serve --bundles bench/out              # http://127.0.0.1:8765/mc
 | Probe | Looks deeper at that service: its error origins and slow calls, its logs down to INFO, its runbook |
 | Diagnose (LLM) | The verdict: service, mechanism, 1–6 cited ids, a confidence, and a decision (`root_cause` or `escalate`) |
 | Check (code) | Every cited id must be evidence this run was served; others are dropped, and confidence is capped if nothing cited is about the named service |
+| Propose (LLM, live only) | Picks one action from a fixed list for the service already named. It has no way to run it |
 
 The model talks to any OpenAI-compatible server (llama.cpp, vLLM) with **JSON-schema guided decoding**: the
 service and mechanism must come from the known lists and each cited id from the facts it was shown, so a small
@@ -251,6 +256,92 @@ How to read it:
 - The agent rarely escalates (3% of incidents) and cites only ids that exist; 70% of its citations are about the
   service it blames, the rest about symptoms elsewhere.
 
+## Acting on a diagnosis
+
+```
+ agent ── propose_action ──► evidence check ─► policy ─► approval ─► journal ─► write ─► journal ─► SLOs clean?
+ (obs:propose)               └──────────────── server side, code only ────────────────────────────┘
+```
+
+The agent's token can read and propose. It never holds `obs:execute`, and an execute token alone is not enough
+either: the server also wants a signed approval of that exact proposal.
+
+| Piece | What it does | Where |
+|---|---|---|
+| Policy | Plain rules, each decision names its rule. **Deny:** unknown action, data stores and platform services, unknown service, evidence that does not verify, no evidence about the target, replica limit, a service changed in the last 15 minutes. **Needs a person:** a second write on one incident, confidence under 60% (which includes every fallback answer). It never reads text the model wrote | `nightshift/remediation/policy.py`, `policy.yaml` |
+| Approval | An HMAC-signed grant bound to a hash of the proposal, valid for 10 minutes. A person approves at the terminal; the auto-approver used on throwaway clusters approves only what policy allows. Nobody can approve a deny | `approval.py` |
+| Journal | SQLite, synced to disk: proposals, approvals, served evidence, and every write before and after it is made | `journal.py` |
+| Executor | One write per incident, action and service, one writer at a time. Restarts stamp the pod template with the action's key and scaling sets an absolute count, so a repeat changes nothing. After a crash it asks the cluster whether the write landed before doing anything | `gate.py`, `actuators.py` |
+| Rollback | The agent sees only that some configuration changed. The control plane knows which service each change touched, so rolling back "the last change to X" helps only if X is the right answer | `actuators.py` |
+| Recovery | Three clean SLO checks in a row; a check that gets no answer is not a clean one | `controller.py` |
+
+**The live closed loop** (`closed-loop` workflow, nightly) starts a cluster, injects a random fault, waits for an
+SLO alert, and leaves the rest to the agent, with the model running on the same machine. Whatever the agent does,
+the harness reverts the fault at the end, and an incident counts as fixed only if the fault was gone and the SLOs
+were clean before that.
+
+```bash
+nightshift loop run --env staging --count 1 --model-url http://127.0.0.1:8080    # asks you before it writes
+```
+
+First live run (three error-injection faults, picked by hand, Qwen3-4B sharing four CPU cores with the cluster;
+[run](https://github.com/aashitha4/nightshift/actions/runs/51789929031)):
+
+| Injected in | Blamed | Outcome | Alert → verdict | Write → SLOs clean |
+|---|---|---|---|---|
+| payment | agent ✗ | nothing to roll back; fault left on for the harness to revert | 506 s | - |
+| ad | ad ✓ | **fixed** | 464 s | 240 s |
+| cart | cart ✓ | **fixed** | 395 s | 256 s |
+
+Three incidents say that the loop works, not how often. Two things to read from it: the SLOs use a 5-minute window,
+so most of the recovery time is that window emptying; and the miss came with 90% confidence. A CPU jump in another
+service (z = 97) outscored payment, the real cause. Policy let the action through,
+because nothing in the rules can tell a confident wrong answer from a right one.
+
+## When its own dependencies fail
+
+An on-call agent works while things are broken, so NightShift expects its own tools to break too: retries with
+full jitter, a circuit breaker per telemetry backend, model fallback, and budgets for tool calls, model calls and
+wall time. A backend that does not answer is reported as missing, never as "no anomalies". If the model is gone
+the run still ends with the PageRank answer, marked as degraded, and proposes nothing.
+
+The resilience suite (`resilience` workflow) replays recorded incidents while one thing at a time goes wrong. Each
+run is its own process and goes through obs-mcp, policy, approval and execution. Kills are real `SIGKILL`s,
+followed by a restart on the same state. The cluster is simulated and obeys every write, so a duplicate would be
+counted; a test removes the protection and checks that two writes appear.
+
+```bash
+nightshift resilience run --bundles bench/out --episodes 3 --model-url http://127.0.0.1:8080
+nightshift resilience report --runs runs/resilience        # exits 1 if anything was written twice
+```
+
+Results with Qwen3-4B ([run](https://github.com/aashitha4/nightshift/actions/runs/51793486294)):
+
+| What breaks | Runs | Finished | Right service | Fell back to rules | Killed | Acted | On the wrong service | Duplicate writes |
+|---|---|---|---|---|---|---|---|---|
+| nothing broken | 12 | 12/12 | 8/12 | 0 | - | 12 | 4 | 0 |
+| model server dies after its first answer | 12 | 12/12 | 5/12 | 12 | - | 0 | 0 | 0 |
+| Prometheus down | 12 | 12/12 | 5/12 | 0 | - | 6 | 1 | 0 |
+| Jaeger down | 12 | 12/12 | 4/12 | 0 | - | 9 | 5 | 0 |
+| Jaeger slow on every query | 12 | 12/12 | 8/12 | 0 | - | 12 | 4 | 0 |
+| 30% of tool calls drop the connection | 12 | 12/12 | 8/12 | 0 | - | 12 | 4 | 0 |
+| killed while investigating | 12 | 12/12 | 8/12 | 0 | 12 | 12 | 4 | 0 |
+| killed after approval, before the write | 12 | 12/12 | 9/12 | 0 | 12 | 12 | 3 | 0 |
+| killed with the write journaled but not made | 12 | 12/12 | 8/12 | 0 | 12 | 12 | 4 | 0 |
+| killed after the write, before it was recorded | 12 | 12/12 | 8/12 | 0 | 12 | 12 | 4 | 0 |
+| same incident delivered twice | 12 | 12/12 | 8/12 | 0 | - | 12 | 4 | 0 |
+
+132 runs with qwen3-4b, 132 finished, 0 duplicate writes.
+
+- **Kills cost nothing.** Killed runs resumed from their last checkpoint and reached the same accuracy, and no
+  incident was ever written to twice, including when the process died between the write and its record.
+- **Losing a telemetry source costs accuracy, and the agent partly notices.** Without metrics it acted on half as
+  many incidents, and 5 of those 6 were right. Without traces it was less careful: 5 of 9 actions were wrong.
+- **Wrong actions are the open problem.** With nothing broken, 4 of 12 approved actions named the wrong service, at
+  85–95% confidence. That matches the agent's accuracy, and it is why a person approves by default and the
+  auto-approver is only for throwaway clusters. Better-calibrated confidence is a goal for training.
+- Twelve incidents per row are enough to count duplicates, not to rank scenarios by accuracy.
+
 ## Engineering notes
 
 Things the live runs taught, each now handled in code and covered by a test:
@@ -280,6 +371,10 @@ Things the live runs taught, each now handled in code and covered by a test:
 - **A frozen split must not depend on what was recorded first.** The first draft picked held-out faults from the
   faults present in the labels, so the choice would have moved as waves arrived. They now come from the catalog
   and are written into the split file the first time.
+- **An empty table can look like a perfect one.** The first resilience run died while downloading its data, and the
+  report still printed "0 duplicate writes" and passed. It now fails unless every expected run is there.
+- **A restarted server must recognise what it served before.** Evidence and its signing key used to live in memory,
+  so a proposal made after a crash would have cited facts nobody could verify. Both are now in the journal.
 - **A lost CI job must still leave evidence.** Step timeouts, process-group cleanup and a log tail in the job
   summary, because twice GitHub kept no job log at all.
 
@@ -338,7 +433,8 @@ infra/          envs.yaml, k3d cluster template, Helm overrides, up/down/port-fo
 nightshift/     chaos/ (catalog, flags, backends, health, orchestrator, ground truth), cli.py
 nightshift/     bench/ (wave plan, recorder, exporters, bundle writer, sinks, index, splits, dataset card)
 nightshift/     replay/ (sources, tools, runbooks), analyzers/ (RED, logs, traces), obsmcp/ (issuer, server), evidence.py
-nightshift/     agent/ (graph, model client, toolbox, tracing), eval/ (baselines, runner, graders, site)
+nightshift/     agent/ (graph, model client, toolbox, resilience, tracing), eval/ (baselines, runner, graders, resilience suite, site)
+nightshift/     remediation/ (policy, approval, journal, gate, actuators, controller), closedloop.py
 bench/plans/    frozen wave plans
 bench/splits/   frozen dataset splits
 bench/labels/   ground truth (gitignored; the answer key)
