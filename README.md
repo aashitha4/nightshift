@@ -57,7 +57,7 @@ interface** · **grade outcomes, not transcripts** · **escalation is a valid an
 | Leakage | **0** fault names or traces of the injection mechanism in any bundle or any tool output |
 | Analyzers on the 14 real incidents (replayed at the moment of the alert) | true root cause is the most anomalous service in **7/14** and in the top 3 in **13/14**; 116 citable facts |
 | obs-mcp conformance (CI, real HTTP) | the same 17 tool calls give identical answers live and replayed; a tenant probing another tenant's services through every tool gets **zero rows** |
-| Agent on base Qwen3-4B vs classic RCA (217 incidents, [eval run](https://github.com/aashitha4/nightshift/actions/runs/51242148022)) | root-cause service right in **68%** of incidents vs 41% for PageRank and 35% for the most anomalous service (McNemar p < 0.001); **63%** on the held-out test split, **53%** on fault families it never saw in development; every cited id verified |
+| Agent on base Qwen3-4B vs classic RCA (217 incidents, [eval run](https://github.com/aashitha4/nightshift/actions/runs/52700442004)) | root-cause service right in **67%** of incidents vs 41% for PageRank and 35% for the most anomalous service (McNemar p < 0.001); **61%** on the held-out test split, **50%** on fault families it never saw in development; every cited id verified |
 
 | Live closed loop, model on the same runner (3 chosen faults) | **2 of 3 fixed by the agent alone**: right service, rollback allowed by policy, SLOs clean about 4 minutes after the write. On the third it blamed the wrong service, so its rollback had nothing to undo ([run](https://github.com/aashitha4/nightshift/actions/runs/51789929031)) |
 | Nightly live closed loop, random faults (4 nights, 12 faults) | 11 raised an alert; right service in **7 of 11**, **6 of 11 fixed** with no person involved |
@@ -225,13 +225,13 @@ run are published as Incident Theater: **https://aashitha4.github.io/nightshift/
 | B2 | Base Qwen3-4B in the full agent, no tuning |
 
 Results on all 217 alerting incidents of waves 1 and 2, one trial each
-([eval run](https://github.com/aashitha4/nightshift/actions/runs/51242148022), replays on the site):
+([eval run](https://github.com/aashitha4/nightshift/actions/runs/52700442004), replays on the site):
 
 | System | Root-cause service (95% CI) | Service + mechanism | Top 3 | Evidence precision | Tokens / incident | Wall time p50 (CPU) |
 |---|---|---|---|---|---|---|
 | B0 most anomalous service | 35% (29–42%) | n/a | 54% | 100% | 0 | 0.05 s |
 | B1 PageRank RCA | 41% (34–47%) | n/a | 58% | 100% | 0 | 0.06 s |
-| **B2 base Qwen3-4B, full agent** | **68% (62–74%)** | 27% | 86% | 100% | 3,548 | 185 s |
+| **B2 base Qwen3-4B, full agent** | **67% (60–73%)** | 27% | 82% | 100% | 3,498 | 179 s |
 
 By split (incidents in brackets). Apart from three wave-1 incidents, nothing in the test split was looked at
 while building the agent:
@@ -240,21 +240,27 @@ while building the agent:
 |---|---|---|---|---|---|---|
 | B0 | 36% | 50% | 30% | 50% | 16% | 27% |
 | B1 | 43% | 50% | 34% | 56% | 37% | 20% |
-| **B2** | **71%** | **71%** | **63% (51–73%)** | **78%** | **63%** | **53% (36–70%)** |
+| **B2** | **68%** | **79%** | **61% (49–72%)** | **78%** | **63%** | **50% (33–67%)** |
+
+**Correction.** These numbers replace an [earlier run](https://github.com/aashitha4/nightshift/actions/runs/51242148022) that reported 68% overall, 63% on test and 53% on unseen
+families. In all 57 network-fault incidents the evidence had included a Kubernetes event written by the fault
+injector, `PodNetworkChaos/<pod>`, which names the broken pod. The filter covered spans, logs and metrics but not
+events. It now covers events when recording, replaying and running live, and those 57 incidents were run again:
+right answers went from 32 to 29. The other 160 runs never contained such an event and were kept.
 
 How to read it:
 
-- The agent beats PageRank on 66 incidents and loses on 6 (exact McNemar p < 0.001, paired by incident). On the
+- The agent beats PageRank on 63 incidents and loses on 6 (exact McNemar p < 0.001, paired by incident). On the
   14 wave-1 incidents alone the same lead was not significant; the larger wave settles it.
 - The lead is widest where the loudest symptom is not the cause. Database lock contention (70% vs 0% for both
   baselines), a datastore out of memory (40% vs 0%), queue backlogs (85% vs 40%), error injection (71% vs 32%) and
-  network delay (68% vs 32%).
+  network delay (62% vs 32%).
 - Nobody wins where the cause is also the loudest service. CPU saturation, GC pressure, memory leaks and memory
   pressure are 89–100% for every system.
-- Weak spots: packet loss (39%, an unseen family; retransmits look like slowness everywhere downstream),
+- Weak spots: packet loss (35%, an unseen family; retransmits look like slowness everywhere downstream),
   latency injection (35% for all three systems) and mechanisms (27%), where the base model still says
   `error_injection` for most error-shaped incidents. Mechanisms are what training should fix first.
-- The agent rarely escalates (3% of incidents) and cites only ids that exist; 70% of its citations are about the
+- The agent rarely escalates (3% of incidents) and cites only ids that exist; 72% of its citations are about the
   service it blames, the rest about symptoms elsewhere.
 
 ## Acting on a diagnosis
@@ -348,6 +354,8 @@ Results with Qwen3-4B ([run](https://github.com/aashitha4/nightshift/actions/run
 - **Wrong actions are the open problem.** With nothing broken, 4 of 12 approved actions named the wrong service, at
   85–95% confidence. That matches the agent's accuracy, and it is why a person approves by default and the
   auto-approver is only for throwaway clusters. Better-calibrated confidence is a goal for training.
+- Three of the twelve incidents are network faults recorded before the injector-event fix (see the correction above),
+  so read the accuracy columns with that in mind. Finishing, resuming and duplicate writes do not depend on it.
 - Twelve incidents per row are enough to count duplicates, not to rank scenarios by accuracy.
 
 ## Training the small model
@@ -384,6 +392,9 @@ CPU (sample, build, train, convert, serve, let the agent use it), so mistakes sh
 
 ## Engineering notes
 
+- **Read the model's answers, not only its scores.** The injector-event leak passed every test and moved the headline by
+  only one point. It showed up when a teacher answer cited "a PodNetworkChaos event" as evidence. The leak test had
+  passed an empty event list; it now uses the events Chaos Mesh really writes.
 Things the live runs taught, each now handled in code and covered by a test:
 
 - **"Injected" is not "in effect".** Writing the flag file proves nothing; the orchestrator waits until flagd
