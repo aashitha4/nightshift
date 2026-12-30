@@ -175,11 +175,24 @@ def confidence(hits: int, n: int) -> int:
     return round(100 * (hits + 1) / (n + 2) / 5) * 5
 
 
+def whole(text: str) -> str:
+    """Text up to its last finished sentence. The schema's length limit cuts long answers off mid-word, and a student
+    trained on those would learn to stop mid-word too. Text without one finished sentence is left alone."""
+    ends = [m.end() for m in re.finditer(r"[.!?][\"')\]]*(?=\s|$)", text)]
+    return text[:ends[-1]] if ends else text
+
+
+def finished(answer: Any) -> Any:
+    if isinstance(answer, dict):
+        return {k: whole(v) if k == "reasoning" and isinstance(v, str) else finished(v) for k, v in answer.items()}
+    return [finished(v) for v in answer] if isinstance(answer, list) else answer
+
+
 def pairs(run: dict[str, Any], label: dict[str, Any], stated: int) -> list[dict[str, Any]]:
     """The model calls of one accepted run as prompt/completion pairs, in the student's own output format."""
     out = []
     for c in run["llm_calls"]:
-        answer = json.loads(c["output"])
+        answer = finished(json.loads(c["output"]))
         if c["step"] == "hypotheses" and answer["hypotheses"][0]["service"] != label["service"]:
             continue                                # the run recovered later; do not teach the wrong first guess
         if c["step"] == "verdict":

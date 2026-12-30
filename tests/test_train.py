@@ -115,3 +115,13 @@ def test_training_text_ends_the_turn():
             assert kw == {"tokenize": False, "add_generation_prompt": True, "enable_thinking": False}
             return "PROMPT"
     assert render(Tok(), {"messages": [], "completion": "{}"}) == {"prompt": "PROMPT", "completion": "{}<|im_end|>"}
+
+
+def test_answers_cut_off_by_the_length_limit_end_at_their_last_full_sentence():
+    from nightshift.train.data import finished
+    cut = {"hypotheses": [{"service": "cart", "reasoning": "p95 rose to 1.5 s. The z-score of 9.2 is hi"}],
+           "evidence_ids": ["ev:metrics:cart:p95:1a. b"]}
+    assert finished(cut) == {"hypotheses": [{"service": "cart", "reasoning": "p95 rose to 1.5 s."}],
+                             "evidence_ids": ["ev:metrics:cart:p95:1a. b"]}
+    for same in ("Errors start in cart (it says 'refused.')", "one unfinished sentence of 1.5 s"):
+        assert finished({"reasoning": same}) == {"reasoning": same}
