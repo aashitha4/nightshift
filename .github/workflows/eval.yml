@@ -25,6 +25,9 @@ on:
       adapter_tag:
         description: "optional: a release tag with adapter.zip; evaluate that fine-tuned model (S1) on validation and test incidents only"
         default: ""
+      episodes:
+        description: "optional, with regrade_run: rerun only these incidents (comma list) and replace their stored runs"
+        default: ""
 
 permissions:
   contents: read
@@ -72,7 +75,7 @@ jobs:
     needs: [plan, adapter]
     if: >-
       ${{ !cancelled() && needs.plan.result == 'success' && needs.adapter.result != 'failure' &&
-      (inputs.regrade_run == '' || inputs.adapter_tag != '') }}
+      (inputs.regrade_run == '' || inputs.adapter_tag != '' || inputs.episodes != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 240
     strategy:
@@ -99,8 +102,12 @@ jobs:
         with:
           name: adapter
           path: adapter
+      - name: Pull only the incidents to rerun (no labels)
+        if: inputs.adapter_tag == '' && inputs.episodes != ''
+        timeout-minutes: 15
+        run: nightshift bench pull --episodes "${{ inputs.episodes }}" --out bench/out
       - name: Pull the wave's bundles (no labels)
-        if: inputs.adapter_tag == ''
+        if: inputs.adapter_tag == '' && inputs.episodes == ''
         timeout-minutes: 15
         run: for w in $(echo "${{ inputs.wave }}" | tr ',' ' '); do nightshift bench pull --wave "$w" --out bench/out; done
       - uses: ./.github/actions/llm
@@ -164,12 +171,12 @@ jobs:
         if: inputs.regrade_run == ''
         run: nightshift eval run --system B0,B1 --bundles bench/out --out runs --trials "${{ inputs.trials }}"
       - uses: actions/download-artifact@v4
-        if: inputs.regrade_run == '' || inputs.adapter_tag != ''
+        if: inputs.regrade_run == '' || inputs.adapter_tag != '' || inputs.episodes != ''
         with:
           pattern: runs-b2-*
           path: agent-runs
       - name: Merge the agent's runs
-        if: inputs.regrade_run == '' || inputs.adapter_tag != ''
+        if: inputs.regrade_run == '' || inputs.adapter_tag != '' || inputs.episodes != ''
         run: |
           mkdir -p runs
           for d in agent-runs/*/runs; do cp -r "$d"/. runs/; done

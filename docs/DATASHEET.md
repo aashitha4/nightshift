@@ -110,6 +110,9 @@ The bundle must not give the answer away. Before an episode is written:
 - Every fault name is replaced with `<flag>` in every text field.
 - Spans, log lines, metric series and image entries that mention the flag provider (flagd, OpenFeature, OFREP) or
   Chaos Mesh are dropped, along with attributes that record a flag's value.
+- Kubernetes events written by an injector are dropped. **Version 1.0 missed this:** the 57 network-fault incidents
+  kept a `PodNetworkChaos/<pod>` event that names the broken pod. The replay tools now drop these events from old
+  bundles too, so anyone reading the raw `events.jsonl` of version 1.0 must filter them out.
 - Configuration changes appear as `cfg-<hash> applied`, without the flag or its value.
 - Chaos Mesh experiments live in their own namespace, which is not recorded.
 

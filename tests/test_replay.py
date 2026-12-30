@@ -98,8 +98,9 @@ def replay_tools(bundle):
     return ObsTools(BundleSource(bundle / "episodes" / "w01-0001"), spec=SPEC)
 
 
-def live_tools(catalog):
+def live_tools(catalog, more_events=()):
     metrics, spans, logs, events = raw_telemetry()
+    events = [*events, *more_events]
     src = LiveSource(prom=FakeProm(metrics), jaeger=FakeJaeger(spans), k8s=FakeK8s(logs, events),
                      redactor=Redactor(f.flag for f in catalog),
                      alert={"fired_at": ALERT.isoformat(), "service": "checkout",
@@ -165,3 +166,14 @@ def test_replay_refuses_the_labels_folder_and_bundles_without_an_alert(bundle):
 def test_tool_arguments_are_templated_and_bounded(bundle, tool, args, msg):
     with pytest.raises(ToolError, match=msg):
         replay_tools(bundle).call(tool, **args)
+
+
+def test_injector_events_never_reach_the_tools_from_old_bundles_or_a_live_cluster(bundle, catalog):
+    chaos = {"ts": ts(-3), "type": "Normal", "reason": "Updated", "object": "PodNetworkChaos/payment-6f7-x2x",
+             "message": "Successfully update ObservedGeneration and PodIP of resource", "count": 1}
+    old = bundle / "episodes" / "w01-0001" / "events.jsonl"     # as recorded before the filter covered events
+    with old.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(chaos) + "\n")
+    for tools in (replay_tools(bundle), live_tools(catalog, [chaos])):
+        assert tools.recent_changes()
+        assert "chaos" not in json.dumps([tools.call(t, **a) for t, a in CALLS]).lower()

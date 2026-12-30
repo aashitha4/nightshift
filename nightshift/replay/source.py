@@ -80,13 +80,14 @@ class BundleSource:
         self._metrics = [r for r in self._read("metrics") if r["ts"] <= cut]
         self._spans = [r for r in self._read("traces") if r["start_us"] / 1e6 <= cut]
         self._logs = [r for r in self._read("logs") if r["ts"] <= cut]
-        self._events = []
+        self._events = []                    # filtered again here: bundles recorded before v1.1 kept injector events
         if (d / "events.jsonl").exists():
             for line in (d / "events.jsonl").read_text(encoding="utf-8").splitlines():
                 if line.strip():
                     e = json.loads(line)
                     if e["ts"] <= cut:
                         self._events.append(e)
+            self._events = Redactor(()).events(self._events)
 
     def _read(self, kind: str) -> list[Row]:
         path = self.dir / f"{kind}.parquet"
@@ -167,6 +168,5 @@ class LiveSource:
 
         def fetch() -> list[Row]:
             rows = [*self.k8s.events(start, end), *(self.changes() if self.changes else [])]
-            return [{**e, "message": self.redactor.text(e.get("message"))} for e in rows
-                    if start.timestamp() <= e["ts"] <= end.timestamp()]
+            return self.redactor.events([e for e in rows if start.timestamp() <= e["ts"] <= end.timestamp()])
         return self._once("events", start, end, fetch)

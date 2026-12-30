@@ -83,6 +83,11 @@ class Redactor:
         # series about the flag provider (its spans, its pod's CPU and memory) are dropped
         return [r for r in rows if not mentions_injection(r["labels"])]
 
+    def events(self, rows: list[Row]) -> list[Row]:
+        # Chaos Mesh writes events on objects named after the pod it is breaking (PodNetworkChaos/<pod>)
+        return [{**r, "message": self.text(r.get("message"))} for r in rows
+                if not any(mentions_injection(r.get(k)) for k in ("object", "reason", "message", "source"))]
+
     def meta(self, meta: dict[str, Any]) -> dict[str, Any]:
         out = dict(meta)
         for key in ("image_digests", "pods"):
@@ -112,6 +117,7 @@ def write_bundle(root: Path, episode_id: str, *, meta: dict[str, Any], alert: di
     ep = root / "episodes" / episode_id
     ep.mkdir(parents=True, exist_ok=True)
     spans, logs, metrics = redactor.spans(spans), redactor.logs(logs), redactor.metrics(metrics)
+    events = redactor.events(events)
     meta = redactor.meta(meta)
     if topology is None:  # built from the redacted spans, so hidden services never appear as graph nodes
         from .exporters import topology as build_topology
@@ -121,7 +127,7 @@ def write_bundle(root: Path, episode_id: str, *, meta: dict[str, Any], alert: di
     _write_parquet(ep / "logs.parquet", "logs", logs)
     with (ep / "events.jsonl").open("w", encoding="utf-8") as f:
         for e in events:
-            f.write(json.dumps({**e, "message": redactor.text(e.get("message"))}, sort_keys=True) + "\n")
+            f.write(json.dumps(e, sort_keys=True) + "\n")
     _write_json(ep / "topology.json", topology)
     _write_json(ep / "alert.json", alert)
     meta = {**meta, "counts": {"metric_points": len(metrics), "spans": len(spans), "log_lines": len(logs),

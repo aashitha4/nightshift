@@ -594,12 +594,16 @@ def test_bundle_never_mentions_the_injection_mechanism(catalog, tmp_path):
     args["metrics"] += [{"ts": 1.0, "query": "span_calls_rate", "labels": '{"service_name": "flagd"}', "value": 1.0}]
     args["spans"] += [{**args["spans"][0], "span_id": "f1", "service": "flagd", "name": "flagd.evaluation.v1/Resolve"}]
     args["logs"] += [{**args["logs"][0], "message": "dev.openfeature.contrib.providers.flagd: stream reconnected"}]
-    args["events"] = []
+    chaos = {"ts": 1.0, "type": "Normal", "reason": "Updated", "object": "PodNetworkChaos/cart-7d9f-abcde",
+             "message": "Successfully update ObservedGeneration and PodIP of resource", "count": 1}
+    kept = {"ts": 1.0, "type": "Warning", "reason": "Unhealthy", "object": "Pod/cart-7d9f-abcde",
+            "message": "Readiness probe failed", "count": 1}
+    args["events"] = [chaos, kept, {**chaos, "object": "Pod/cart-7d9f-abcde", "message": "by chaos-daemon"}]
     write_bundle(tmp_path, "w01-0000", **args)
     for f in (tmp_path / "episodes" / "w01-0000").iterdir():
         text = json.dumps(pq.read_table(f).to_pylist(), default=str) if f.suffix == ".parquet" else f.read_text()
         assert "adFailure" not in text, f.name
-        for word in ("flagd", "feature_flag", "openfeature"):
+        for word in ("flagd", "feature_flag", "openfeature", "chaos"):
             assert word not in text.lower(), (f.name, word)
 
 

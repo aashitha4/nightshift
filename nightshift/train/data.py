@@ -117,7 +117,9 @@ def problem(run: dict[str, Any], label: dict[str, Any]) -> str | None:
         return "wrong mechanism"
     if not run["citations"] or not all(c["verified"] for c in run["citations"]):
         return "unverified evidence"
-    if not any(c["service"] == label["service"] for c in run["citations"]):
+    # a caller's slow or failing call to the service counts: for a broken network path it is the best evidence
+    name = re.compile(rf"(?<![\w-]){re.escape(label['service'])}(?![\w-])")
+    if not any(c["service"] == label["service"] or name.search(c["claim"] or "") for c in run["citations"]):
         return "no evidence about the service"
     if run.get("hinted") and any(MENTIONS_HINT.search(c["output"]) for c in run["llm_calls"]):
         return "mentions the hint"
