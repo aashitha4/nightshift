@@ -255,8 +255,8 @@ How to read it:
 - The lead is widest where the loudest symptom is not the cause. Database lock contention (70% vs 0% for both
   baselines), a datastore out of memory (40% vs 0%), queue backlogs (85% vs 40%), error injection (71% vs 32%) and
   network delay (62% vs 32%).
-- Nobody wins where the cause is also the loudest service. CPU saturation, GC pressure, memory leaks and memory
-  pressure are 89–100% for every system.
+- Nobody wins where the cause is also the loudest service. CPU saturation, GC pressure and memory leaks
+  are 89–100% for every system.
 - Weak spots: packet loss (35%, an unseen family; retransmits look like slowness everywhere downstream),
   latency injection (35% for all three systems) and mechanisms (27%), where the base model still says
   `error_injection` for most error-shaped incidents. Mechanisms are what training should fix first.
@@ -361,8 +361,8 @@ Results with Qwen3-4B ([run](https://github.com/aashitha4/nightshift/actions/run
 ## Training the small model
 
 The base model finds the right service far more often than the right failure type. On the 136 training incidents it
-got both right in 44, and it never once named network latency, slow responses, lock contention or garbage-collection
-pressure correctly. That is what a larger teacher is for.
+got both right in 45. It named network delay correctly once in 20, and slow responses, lock contention and
+garbage-collection pressure never. That is what a larger teacher is for.
 
 1. **Sample.** Qwen3-30B-A3B works every training incident several times as the same agent, with the same tools and
    prompts the student will see. It is a mixture of experts with about 3B active weights, so a 3-bit file runs on
