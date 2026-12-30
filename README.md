@@ -40,7 +40,7 @@ interface** · **grade outcomes, not transcripts** · **escalation is a valid an
 | **Analyzers** | Robust z-scores on RED and saturation signals, change points, first-anomaly order on the call graph, log templates, trace error origins and slow operations | ✅ built |
 | **Agent** | LangGraph investigation: triage, parallel specialists (metrics, traces, logs, changes), a code-based judge, hypotheses, a probe, a verdict with guided decoding, a citation check; fallback, budgets, checkpoints, OpenTelemetry spans | ✅ built, runs on base Qwen3-4B |
 | **Remediation** | A rule-based policy engine, signed approvals, an executor that writes exactly once, and an SLO check that the system recovered; a nightly live closed loop | ✅ built |
-| **Model** | An open teacher model; rejection-sampling distillation into Qwen3-4B; then GRPO with rewards computed from the sealed labels | ✅ distillation pipeline built and tested end to end on Qwen3-0.6B; the full-size run and GRPO not done yet |
+| **Model** | An open teacher model; rejection-sampling distillation into Qwen3-4B; then GRPO with rewards computed from the sealed labels | ✅ distillation pipeline tested end to end on Qwen3-0.6B, teacher data for all training incidents; the 4B training and GRPO not done yet |
 | **Incident memory** | Hybrid retrieval over runbooks and postmortems (BM25 + dense + RRF + cross-encoder), with its own retrieval eval | not built yet |
 | **Evaluation** | Several systems (classic RCA baselines, a DSPy-optimized prompt baseline, the trained model), repeated trials, pass^k, confidence intervals, calibration, an unseen-fault-family split, red-team and resilience suites | ✅ runner, graders, two classic baselines, the unseen-family split and the resilience suite built; DSPy baseline, trained model, calibration and red-team suites not built yet |
 | **Serving** | vLLM vs llama.cpp, FP16/AWQ/GGUF, speculative decoding, an "incident storm" load test | not built yet |
@@ -362,7 +362,7 @@ Results with Qwen3-4B ([run](https://github.com/aashitha4/nightshift/actions/run
 
 The base model finds the right service far more often than the right failure type. On the 136 training incidents it
 got both right in 45. It named network delay correctly once in 20, and slow responses, lock contention and
-garbage-collection pressure never. That is what a larger teacher is for.
+garbage-collection pressure never. Training examples come from a larger open model, filtered against the sealed labels.
 
 1. **Sample.** Qwen3-30B-A3B works every training incident several times as the same agent, with the same tools and
    prompts the student will see. It is a mixture of experts with about 3B active weights, so a 3-bit file runs on
@@ -373,10 +373,33 @@ garbage-collection pressure never. That is what a larger teacher is for.
    facts. These runs are marked, capped at one per incident, refused if they mention the hint, and counted
    separately; `--no-hinted` leaves them out.
 4. **Correct the confidence.** Accepted answers are all right, so copying their stated confidence would teach the
-   student to be certain every time. It is replaced by how often the teacher solved that incident.
+   student to be certain every time. It is replaced by how often the teacher named the right service on that incident.
+   Reasoning cut off by the length limit is trimmed to its last full sentence.
 5. **Train.** QLoRA on Qwen3-4B, loss on the answer only, checkpoint picked on validation incidents.
 6. **Serve and compare.** The adapter is converted to GGUF and loaded on the exact base file the untrained agent uses,
    then scored only on incidents outside the training split.
+
+What the teacher produced ([run](https://github.com/aashitha4/nightshift/actions/runs/52700494972), 136 training
+incidents, 8 tries each):
+
+| Failure type | Incidents | Right service (all tries) | Right service and type | Incidents with training examples | of them only with the answer given |
+|---|---|---|---|---|---|
+| error_injection | 25 | 71% | 54% | 24 | 5 |
+| network_latency | 20 | 28% | 0% | 20 | 20 |
+| latency_injection | 17 | 40% | 35% | 10 | 1 |
+| memory_leak | 16 | 88% | 27% | 15 | 4 |
+| queue_backlog | 16 | 53% | 27% | 13 | 8 |
+| the other seven types | 42 | 68% | 23% | 39 | 23 |
+| **all** | **136** | **60%** | **28%** | **121** | **61** |
+
+- **The teacher is not better than the student.** Over the 150 training and validation incidents it named the right service in 62% of tries and
+  service plus type in 28%. The untrained 4B model got 69% and 33% on the same incidents. The two were not run alike
+  (the teacher is compressed to 3 bits and samples at temperature 0.7 for variety; the student ran once at 0.2), but
+  size alone did not help. What the filter adds is the label check, not a smarter model.
+- **Every network-delay example was written with the answer given**, so what the student learns there is how to argue
+  the cause from the facts, not something the teacher found.
+- The result is 418 training examples (prompt and answer pairs) from 214 runs, and 24 validation examples from only 4
+  incidents, so the validation loss that picks the checkpoint is a rough guide.
 
 Test incidents cannot get in: sampling and building both read the frozen split and stop on anything else.
 
@@ -392,11 +415,11 @@ CPU (sample, build, train, convert, serve, let the agent use it), so mistakes sh
 
 ## Engineering notes
 
+Things the live runs taught, each now handled in code and covered by a test:
+
 - **Read the model's answers, not only its scores.** The injector-event leak passed every test and moved the headline by
   only one point. It showed up when a teacher answer cited "a PodNetworkChaos event" as evidence. The leak test had
   passed an empty event list; it now uses the events Chaos Mesh really writes.
-Things the live runs taught, each now handled in code and covered by a test:
-
 - **"Injected" is not "in effect".** Writing the flag file proves nothing; the orchestrator waits until flagd
   serves the new variant. Even then, one service (ad) cached flags and missed a change when flagd's event stream
   dropped, so every episode also measures impact and is filed `no_effect` if nothing moved.
