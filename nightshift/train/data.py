@@ -1,7 +1,6 @@
 """Rejection sampling: a 30B teacher works each training incident several times as the full agent, and only the
 answers that match the sealed label and cite real evidence become training examples for the 4B student.
 
-  pack     training and validation incidents, with their labels, in one file. Test incidents are refused.
   sample   the teacher runs the unchanged agent graph, so every prompt is exactly what the student will see.
            Training incidents it never solves get a second pass in which it is told the answer and asked to argue
            it from the facts; those runs are marked, capped, and must still cite evidence about the right service.
@@ -14,7 +13,6 @@ from __future__ import annotations
 
 import json
 import re
-import tarfile
 import threading
 import time
 from collections import Counter, defaultdict
@@ -55,29 +53,23 @@ def guard(names: Iterable[str], splits: dict[str, Any]) -> None:
         raise LeakError(f"{len(bad)} incident(s) are not in the train or validation split: {', '.join(bad[:5])}")
 
 
-# ---------------------------------------------------------------- pack
-def pack(bundles: Path, labels: Path, splits: dict[str, Any], out: Path, extra: Iterable[Path] = ()) -> dict[str, int]:
-    """One tar.gz: episodes/<id>/, labels.json (service, mechanism, split) and any extra files (the wheel)."""
-    names = split_episodes(splits)
-    missing = [e for e in names if not (bundles / "episodes" / e).is_dir() or not (labels / f"{e}.json").exists()]
-    if missing:
-        raise FileNotFoundError(f"{len(missing)} incident(s) have no bundle or label: {', '.join(missing[:5])}")
-    table = {}
-    for e in names:
-        d = json.loads((labels / f"{e}.json").read_text(encoding="utf-8"))
-        table[e] = {"service": d["root_cause_service"], "mechanism": d["mechanism"],
-                    "split": splits["episodes"][e]["split"]}
-    out.parent.mkdir(parents=True, exist_ok=True)
-    listing = out.with_suffix(".labels.json")
-    listing.write_text(json.dumps(table, indent=1), encoding="utf-8")
-    with tarfile.open(out, "w:gz") as tar:
-        tar.add(listing, "labels.json")
-        for e in names:
-            tar.add(bundles / "episodes" / e, f"episodes/{e}")
-        for p in extra:
-            tar.add(p, p.name)
-    listing.unlink()
-    return dict(Counter(v["split"] for v in table.values()))
+def shard(names: list[str], k: int, of: int, limit: int = 0) -> list[str]:
+    """Every of-th incident, so each shard gets a mix of faults; limit first thins the whole list evenly."""
+    if limit:
+        names = names[::max(1, len(names) // limit)][:limit]
+    return names[k::of]
+
+
+def load_labels(folder: Path, splits: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The labels in a folder. A test incident stops everything before any label is opened."""
+    paths = sorted(folder.glob("w*.json"))
+    guard([p.stem for p in paths], splits)
+    out = {}
+    for p in paths:
+        d = json.loads(p.read_text(encoding="utf-8"))
+        out[p.stem] = {"service": d["root_cause_service"], "mechanism": d["mechanism"],
+                       "split": splits["episodes"][p.stem]["split"]}
+    return out
 
 
 # ---------------------------------------------------------------- sample
@@ -133,7 +125,7 @@ def problem(run: dict[str, Any], label: dict[str, Any]) -> str | None:
 
 
 def sample(bundles: Path, labels: dict[str, dict[str, Any]], out: Path, factory: Callable[[int], Any], *,
-           samples: int = 8, hinted: int = 2, workers: int = 12, deadline_s: float = 8 * 3600,
+           samples: int = 8, hinted: int = 2, workers: int = 1, deadline_s: float = 8 * 3600,
            log: Callable[[str], None] = print) -> dict[str, int]:
     """Runs are stored as they finish and skipped when already there. One worker owns an incident at a time."""
     tenants = episodes(bundles)

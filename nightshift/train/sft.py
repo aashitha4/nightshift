@@ -1,7 +1,7 @@
 """Fine-tune the student on accepted teacher answers: QLoRA on a GPU, plain LoRA on a CPU for the smoke test.
 
-Run as a module so it can be started once per GPU:
-    accelerate launch --multi_gpu --num_processes 2 -m nightshift.train.sft --data data --out adapter
+    pip install -r training/requirements.txt
+    python -m nightshift.train.sft --data data --out adapter
 
 Prompts are rendered with the model's own chat template and thinking off, the way llama.cpp renders them when the
 agent runs. The loss covers only the answer. The T4 has no bfloat16, so half precision there is fp16.

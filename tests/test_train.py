@@ -1,15 +1,23 @@
 """The training data: no test incident gets in, only checked answers are kept, and hints never reach the student."""
 
 import json
-import tarfile
 
 import pytest
 
 from nightshift.agent.graph import SYSTEM
 from nightshift.agent.llm import ScriptedModel
 from nightshift.eval.resilience import rule_model
-from nightshift.train.data import LeakError, build, confidence, guard, markdown, pack, sample, split_episodes
-from nightshift.train.kaggle import stage
+from nightshift.train.data import (
+    LeakError,
+    build,
+    confidence,
+    guard,
+    load_labels,
+    markdown,
+    sample,
+    shard,
+    split_episodes,
+)
 from nightshift.train.sft import render
 from tests.test_agent import bench  # noqa: F401 - fixture
 
@@ -53,12 +61,15 @@ def test_test_incidents_are_refused_everywhere(bench, tmp_path):  # noqa: F811
     (tmp_path / "runs" / "w01-0003" / "trial-1.json").write_text(json.dumps({"episode": "w01-0003"}))
     with pytest.raises(LeakError):
         build(tmp_path / "runs", LABELS, SPLITS, tmp_path / "data")
-    pack(bench, bench / "labels", splits(w01_0001="train", w01_0002="test"), tmp_path / "p.tar.gz")
-    with tarfile.open(tmp_path / "p.tar.gz") as tar:
-        names = tar.getnames()
-        table = json.load(tar.extractfile("labels.json"))
-    assert set(table) == {"w01-0001"} and not any("w01-0002" in n for n in names)
-    assert not any(n.startswith("labels/") for n in names)
+    with pytest.raises(LeakError):
+        load_labels(bench / "labels", splits(w01_0001="train", w01_0002="test"))
+    assert load_labels(bench / "labels", SPLITS) == LABELS
+
+
+def test_shards_cover_every_incident_once():
+    names = [f"e{i:02}" for i in range(23)]
+    assert sorted(sum((shard(names, k, 5) for k in range(5)), [])) == names
+    assert len(shard(names, 0, 1, limit=4)) == 4 and shard(names, 0, 2, limit=4) == ["e00", "e10"]
 
 
 def test_accepted_runs_become_the_prompts_the_agent_sends(bench, tmp_path):  # noqa: F811
@@ -96,20 +107,6 @@ def test_an_answer_that_mentions_the_hint_is_refused(bench, tmp_path):  # noqa: 
 
 def test_confidence_follows_the_teachers_hit_rate():
     assert [confidence(k, 8) for k in (0, 4, 8)] == [10, 50, 90]
-
-
-def test_kaggle_jobs_are_private_and_well_formed(tmp_path):
-    (tmp_path / "p.tar.gz").write_bytes(b"x")
-    (tmp_path / "s.py").write_text("print()")
-    data, kernel = stage("teacher", "some-user", tmp_path / "p.tar.gz", tmp_path / "s.py", tmp_path / "out",
-                         {"LIMIT": "4"})
-    job = (kernel / "job.py").read_text()
-    assert "'LIMIT': '4'" in job and "PAYLOAD_SHA256" in job and job.endswith("print()")
-    meta = json.loads((kernel / "kernel-metadata.json").read_text())
-    assert meta["is_private"] is True and meta["dataset_sources"] == ["some-user/nightshift-teacher-input"]
-    assert json.loads((data / "dataset-metadata.json").read_text())["id"] == meta["dataset_sources"][0]
-    with pytest.raises(ValueError):
-        stage("teacher", "", tmp_path / "p.tar.gz", tmp_path / "s.py", tmp_path / "out")
 
 
 def test_training_text_ends_the_turn():

@@ -348,8 +348,9 @@ The base model finds the right service far more often than the right failure typ
 got both right in 44, and it never once named network latency, slow responses, lock contention or garbage-collection
 pressure correctly. That is what a larger teacher is for.
 
-1. **Sample.** Qwen3-30B-A3B (4-bit, vLLM on two T4 GPUs) works every training incident 8 times as the same agent,
-   with the same tools and prompts the student will see.
+1. **Sample.** Qwen3-30B-A3B works every training incident several times as the same agent, with the same tools and
+   prompts the student will see. It is a mixture of experts with about 3B active weights, so a 3-bit file runs on
+   the CPU of an ordinary GitHub runner, split over parallel jobs.
 2. **Check.** Code keeps a run only if the service and failure type match the sealed label, every citation verifies,
    and at least one is about the failing service. At most 3 runs per incident, so easy faults don't dominate.
 3. **Fill gaps.** For training incidents the teacher never solves, it is told the answer and must argue it from the
@@ -361,15 +362,15 @@ pressure correctly. That is what a larger teacher is for.
 6. **Serve and compare.** The adapter is converted to GGUF and loaded on the exact base file the untrained agent uses,
    then scored only on incidents outside the training split.
 
-Test incidents cannot get in: packing, sampling and building all read the frozen split and stop on anything else.
+Test incidents cannot get in: sampling and building both read the frozen split and stop on anything else.
 
 ```bash
-nightshift train pack --labels labels-store/labels         # training and validation incidents in one file
+nightshift train sample --labels labels-store/labels --model-url http://127.0.0.1:8080 --out samples
 nightshift train build --samples samples --labels labels-store/labels --out data
 python -m nightshift.train.sft --data data --out adapter   # needs a GPU for the 4B model
 ```
 
-`train.yml` runs both GPU stages as private Kaggle jobs. `train-smoke.yml` runs the whole path on Qwen3-0.6B and a
+`teacher.yml` samples the teacher and builds the dataset. `train-smoke.yml` runs the whole path on Qwen3-0.6B and a
 CPU (sample, build, train, convert, serve, let the agent use it), so mistakes show up before GPU time is spent.
 
 ## Engineering notes
@@ -464,9 +465,9 @@ nightshift/     chaos/ (catalog, flags, backends, health, orchestrator, ground t
 nightshift/     bench/ (wave plan, recorder, exporters, bundle writer, sinks, index, splits, dataset card)
 nightshift/     replay/ (sources, tools, runbooks), analyzers/ (RED, logs, traces), obsmcp/ (issuer, server), evidence.py
 nightshift/     agent/ (graph, model client, toolbox, resilience, tracing), eval/ (baselines, runner, graders, resilience suite, site)
-nightshift/     train/ (teacher sampling, checks, QLoRA, Kaggle job folders)
+nightshift/     train/ (teacher sampling, checks, QLoRA)
 nightshift/     remediation/ (policy, approval, journal, gate, actuators, controller), closedloop.py
-training/       the two Kaggle jobs, the CPU smoke test
+training/       pinned training packages, the CPU smoke test
 bench/plans/    frozen wave plans
 bench/splits/   frozen dataset splits
 bench/labels/   ground truth (gitignored; the answer key)

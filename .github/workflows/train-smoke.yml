@@ -30,18 +30,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install (the same pins as the Kaggle job, with CPU torch)
+      - name: Install (the training pins, with CPU torch)
         run: |
           pip install -q torch==2.11.0 --index-url https://download.pytorch.org/whl/cpu
-          pins=$(python - <<'PY'
-          import ast
-          tree = ast.parse(open("training/kaggle/student.py").read())
-          pins = next(ast.literal_eval(n.value) for n in tree.body
-                      if isinstance(n, ast.Assign) and n.targets[0].id == "PINS")
-          print(*pins)
-          PY
-          )
-          pip install -q -e ".[dev]" $pins
+          pip install -q -e ".[dev]" -r training/requirements.txt
       - name: Data
         run: python -m training.smoke data
       - name: Train

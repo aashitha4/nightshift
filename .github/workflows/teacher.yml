@@ -1,0 +1,125 @@
+# The teacher: Qwen3-30B-A3B works each training incident several times as the full agent, and accepted answers become
+# the dataset the 4B model is fine-tuned on. It is a mixture of experts with about 3B active weights, so a 3-bit file
+# runs on an ordinary runner's CPU. Training and validation incidents only; the CLI refuses any other.
+name: teacher
+
+on:
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: "parallel jobs (1-20)"
+        default: "20"
+      samples:
+        description: "investigations per incident"
+        default: "4"
+      limit:
+        description: "only this many incidents in total (0 = all)"
+        default: "0"
+      hours:
+        description: "each job starts no new investigation after this long"
+        default: "5"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: teacher
+  cancel-in-progress: false
+
+env:
+  HF_TOKEN: ${{ secrets.HF_TOKEN }}
+  NIGHTSHIFT_HF_REPO: ${{ vars.NIGHTSHIFT_HF_REPO }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.m.outputs.shards }}
+    steps:
+      - id: m
+        env:
+          N: ${{ inputs.shards }}
+        run: |
+          [[ "$N" =~ ^([1-9]|1[0-9]|20)$ ]] || { echo "::error::shards must be 1-20"; exit 1; }
+          echo "shards=$(python3 -c "import json; print(json.dumps(list(range($N))))")" >> "$GITHUB_OUTPUT"
+
+  sample:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -e ".[bench,agent]"
+      - name: Pull this shard's incidents and labels
+        timeout-minutes: 20
+        run: |
+          names=$(nightshift train episodes --shard ${{ matrix.shard }} --of ${{ inputs.shards }} --limit ${{ inputs.limit }})
+          nightshift bench pull --episodes "$names" --out bench/out
+          nightshift bench pull --episodes "$names" --labels --out labels-store
+      - name: Room for the model
+        run: |
+          df -h / | tail -1
+          if [ "$(df --output=avail -BG / | tail -1 | tr -dc 0-9)" -lt 20 ]; then
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+          fi
+          df -h / | tail -1; free -m
+      - uses: ./.github/actions/llm
+        with:
+          model: qwen3-30b-a3b
+      - name: Investigate
+        run: |
+          (while sleep 60; do free -m | awk '/Mem/{print "used", $3, "available", $7} /Swap/{print "swap", $3}' | tr '\n' ' '; echo; done > memory.log) &
+          nightshift train sample --labels labels-store/labels --out samples --model-url http://127.0.0.1:8080 \
+            --samples ${{ inputs.samples }} --hours ${{ inputs.hours }}
+      - name: Speed and memory
+        if: always()
+        run: |
+          grep -E "prompt eval time|       eval time" llama-server.log | tail -8 || true
+          tail -3 memory.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: samples-${{ matrix.shard }}
+          path: |
+            samples
+            llama-server.log
+            memory.log
+
+  build:
+    needs: sample
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[bench,agent]"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: samples-*
+          path: shards
+      - name: Labels of the training and validation incidents
+        run: nightshift bench pull --episodes "$(nightshift train episodes)" --labels --out labels-store
+      - name: Check every answer and build the dataset
+        run: |
+          mkdir -p samples
+          for d in shards/*/samples; do cp -r "$d"/. samples/; done
+          nightshift train build --samples samples --labels labels-store/labels --out data | tee table.md
+          cat table.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: teacher-data
+          path: |
+            data
+            samples

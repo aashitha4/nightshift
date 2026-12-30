@@ -1,7 +1,10 @@
-# Fetch llama.cpp and Qwen3-4B (checksums pinned) and serve them on 127.0.0.1:8080.
-name: Serve Qwen3-4B on the runner's CPU
+# Fetch llama.cpp and a Qwen3 model (checksums pinned) and serve them on 127.0.0.1:8080.
+name: Serve a Qwen3 model on the runner's CPU
 description: Pinned llama.cpp build and GGUF model, cached between runs
 inputs:
+  model:
+    description: qwen3-4b (the agent) or qwen3-30b-a3b (the teacher; about 13 GiB, so nothing else big fits beside it)
+    default: qwen3-4b
   threads:
     description: CPU threads for llama-server (empty = all)
     default: ""
@@ -20,12 +23,26 @@ runs:
         cat >> "$GITHUB_ENV" <<'PINS'
         LLAMA_TAG=b13368
         LLAMA_SHA256=20bc773e5520fd593df1cd7f51d9845f4b7e565296fbda940db739727358ba83
+        PINS
+        case "${{ inputs.model }}" in
+        qwen3-4b) cat >> "$GITHUB_ENV" <<'PINS'
         MODEL_REPO=Qwen/Qwen3-4B-GGUF
         MODEL_REVISION=bc640142c66e1fdd12af0bd68f40445458f3869b
         MODEL_FILE=Qwen3-4B-Q4_K_M.gguf
         MODEL_SHA256=7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5
         PINS
-    - name: Cache llama.cpp and the model
+        ;;
+        qwen3-30b-a3b) cat >> "$GITHUB_ENV" <<'PINS'
+        MODEL_REPO=unsloth/Qwen3-30B-A3B-GGUF
+        MODEL_REVISION=d5b1d57bd0b504ac62ae6c725904e96ef228dc74
+        MODEL_FILE=Qwen3-30B-A3B-UD-Q3_K_XL.gguf
+        MODEL_SHA256=f1b8111d3e49a0238fcaa77ec9ee24eb9805266b5e85bf8e54c12dedb02cf4ff
+        PINS
+        ;;
+        *) echo "::error::unknown model ${{ inputs.model }}"; exit 1 ;;
+        esac
+    - name: Cache llama.cpp and the model (the teacher is larger than the cache allows)
+      if: inputs.model == 'qwen3-4b'
       uses: actions/cache@v4
       with:
         path: ~/llm
@@ -57,9 +74,9 @@ runs:
           [ -f "${{ inputs.lora }}" ] || { echo "::error::no adapter at ${{ inputs.lora }}"; exit 1; }
           lora=(--lora "$(realpath "${{ inputs.lora }}")")
         fi
-        nohup nice -n "${{ inputs.nice }}" "$bin" -m ~/llm/"$MODEL_FILE" --alias qwen3-4b -c 8192 -t "${t:-$(nproc)}" \
+        nohup nice -n "${{ inputs.nice }}" "$bin" -m ~/llm/"$MODEL_FILE" --alias "${{ inputs.model }}" -c 8192 -t "${t:-$(nproc)}" \
           --parallel 1 --jinja "${lora[@]}" --host 127.0.0.1 --port 8080 > llama-server.log 2>&1 &
-        for _ in $(seq 1 120); do
+        for _ in $(seq 1 180); do
           curl -fs http://127.0.0.1:8080/health > /dev/null && break
           sleep 2
         done
