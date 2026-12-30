@@ -22,8 +22,8 @@ on:
       regrade_run:
         description: "optional: an earlier eval run id; regrade its stored runs and rebuild the site, no new runs"
         default: ""
-      adapter_run:
-        description: "optional: a train run id; evaluate its fine-tuned model (S1) on validation and test incidents only"
+      adapter_tag:
+        description: "optional: a release tag with adapter.zip; evaluate that fine-tuned model (S1) on validation and test incidents only"
         default: ""
 
 permissions:
@@ -45,14 +45,36 @@ jobs:
           case "$n" in [1-8]) ;; *) echo "::error::shards must be 1-8"; exit 1 ;; esac
           echo "shards=$(python3 -c "import json; print(json.dumps(list(range($n))))")" >> "$GITHUB_OUTPUT"
 
-  agent:
+  adapter:
     needs: plan
-    if: inputs.regrade_run == '' || inputs.adapter_run != ''
+    if: inputs.adapter_tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Convert the adapter for the pinned llama.cpp
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.adapter_tag }}
+        run: |
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p adapter.zip
+          unzip -q adapter.zip -d adapter
+          bash infra/scripts/lora-to-gguf.sh adapter adapter/adapter.gguf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: adapter
+          path: adapter
+
+  agent:
+    needs: [plan, adapter]
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' && needs.adapter.result != 'failure' &&
+      (inputs.regrade_run == '' || inputs.adapter_tag != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 240
-    permissions:
-      contents: read
-      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -68,27 +90,26 @@ jobs:
       - name: Install
         run: pip install -e ".[bench,agent]"
       - name: Pull the incidents the fine-tuned model never trained on (no labels)
-        if: inputs.adapter_run != ''
+        if: inputs.adapter_tag != ''
         timeout-minutes: 15
         run: nightshift bench pull --episodes "$(jq -r '[.episodes | to_entries[] | select(.value.split != "train") | .key] | join(",")' bench/splits/v1.json)" --out bench/out
       - name: The fine-tuned adapter
-        if: inputs.adapter_run != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh run download "${{ inputs.adapter_run }}" -R "$GITHUB_REPOSITORY" -n adapter -D adapter
-          ls -l adapter
+        if: inputs.adapter_tag != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: adapter
+          path: adapter
       - name: Pull the wave's bundles (no labels)
-        if: inputs.adapter_run == ''
+        if: inputs.adapter_tag == ''
         timeout-minutes: 15
         run: for w in $(echo "${{ inputs.wave }}" | tr ',' ' '); do nightshift bench pull --wave "$w" --out bench/out; done
       - uses: ./.github/actions/llm
         with:
-          lora: ${{ inputs.adapter_run != '' && 'adapter/adapter.gguf' || '' }}
+          lora: ${{ inputs.adapter_tag != '' && 'adapter/adapter.gguf' || '' }}
       - name: Investigate (B2 = base Qwen3-4B, S1 = with the fine-tuned adapter)
         timeout-minutes: 200
         env:
-          SYSTEM: ${{ inputs.adapter_run != '' && 'S1' || 'B2' }}
+          SYSTEM: ${{ inputs.adapter_tag != '' && 'S1' || 'B2' }}
         run: |
           nightshift eval run --system "$SYSTEM" --bundles bench/out --out runs --model-url http://127.0.0.1:8080 \
             --model qwen3-4b --trials "${{ inputs.trials }}" --shard "${{ matrix.shard }}" --of "${{ inputs.shards }}"
@@ -143,12 +164,12 @@ jobs:
         if: inputs.regrade_run == ''
         run: nightshift eval run --system B0,B1 --bundles bench/out --out runs --trials "${{ inputs.trials }}"
       - uses: actions/download-artifact@v4
-        if: inputs.regrade_run == '' || inputs.adapter_run != ''
+        if: inputs.regrade_run == '' || inputs.adapter_tag != ''
         with:
           pattern: runs-b2-*
           path: agent-runs
       - name: Merge the agent's runs
-        if: inputs.regrade_run == '' || inputs.adapter_run != ''
+        if: inputs.regrade_run == '' || inputs.adapter_tag != ''
         run: |
           mkdir -p runs
           for d in agent-runs/*/runs; do cp -r "$d"/. runs/; done

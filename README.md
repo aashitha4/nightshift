@@ -60,6 +60,7 @@ interface** · **grade outcomes, not transcripts** · **escalation is a valid an
 | Agent on base Qwen3-4B vs classic RCA (217 incidents, [eval run](https://github.com/aashitha4/nightshift/actions/runs/51242148022)) | root-cause service right in **68%** of incidents vs 41% for PageRank and 35% for the most anomalous service (McNemar p < 0.001); **63%** on the held-out test split, **53%** on fault families it never saw in development; every cited id verified |
 
 | Live closed loop, model on the same runner (3 chosen faults) | **2 of 3 fixed by the agent alone**: right service, rollback allowed by policy, SLOs clean about 4 minutes after the write. On the third it blamed the wrong service, so its rollback had nothing to undo ([run](https://github.com/aashitha4/nightshift/actions/runs/51789929031)) |
+| Nightly live closed loop, random faults (4 nights, 12 faults) | 11 raised an alert; right service in **7 of 11**, **6 of 11 fixed** with no person involved |
 | Agent under failures (12 recorded incidents × 11 scenarios, 60 real process kills or repeat deliveries) | **132/132** runs finished, **0 duplicate writes** ([run](https://github.com/aashitha4/nightshift/actions/runs/51793486294)) |
 
 ## Fault injection
@@ -293,7 +294,14 @@ First live run (three error-injection faults, picked by hand, Qwen3-4B sharing f
 | ad | ad ✓ | **fixed** | 464 s | 240 s |
 | cart | cart ✓ | **fixed** | 395 s | 256 s |
 
-Three incidents say that the loop works, not how often. Two things to read from it: the SLOs use a 5-minute window,
+Three incidents say that the loop works, not how often. The nightly run picks its faults at random, which is the fairer
+number: over its first four completed nights ([1](https://github.com/aashitha4/nightshift/actions/runs/51869792060), [2](https://github.com/aashitha4/nightshift/actions/runs/52027167241), [3](https://github.com/aashitha4/nightshift/actions/runs/52192107501),
+[4](https://github.com/aashitha4/nightshift/actions/runs/52654263261); a fifth stopped while the cluster was being set up), 11 of 12 faults raised an
+alert, 7 were blamed on the right service and 6 were fixed. The four wrong answers came with 85–95% confidence, and
+each rollback found nothing to undo. In the other miss the agent restarted a leaking service: the SLOs came
+back but the fault was still switched on, so it is not counted as fixed.
+
+Two things to read from the first run: the SLOs use a 5-minute window,
 so most of the recovery time is that window emptying; and the miss came with 90% confidence. A CPU jump in another
 service (z = 97) outscored payment, the real cause. Policy let the action through,
 because nothing in the rules can tell a confident wrong answer from a right one.
@@ -370,7 +378,8 @@ nightshift train build --samples samples --labels labels-store/labels --out data
 python -m nightshift.train.sft --data data --out adapter   # needs a GPU for the 4B model
 ```
 
-`teacher.yml` samples the teacher and builds the dataset. `train-smoke.yml` runs the whole path on Qwen3-0.6B and a
+`teacher.yml` samples the teacher and builds the dataset. [`training/finetune.ipynb`](training/finetune.ipynb) trains the
+4B model on one Colab T4 GPU without any tokens. `eval.yml` scores the adapter. `train-smoke.yml` runs the whole path on Qwen3-0.6B and a
 CPU (sample, build, train, convert, serve, let the agent use it), so mistakes show up before GPU time is spent.
 
 ## Engineering notes
@@ -467,7 +476,7 @@ nightshift/     replay/ (sources, tools, runbooks), analyzers/ (RED, logs, trace
 nightshift/     agent/ (graph, model client, toolbox, resilience, tracing), eval/ (baselines, runner, graders, resilience suite, site)
 nightshift/     train/ (teacher sampling, checks, QLoRA)
 nightshift/     remediation/ (policy, approval, journal, gate, actuators, controller), closedloop.py
-training/       pinned training packages, the CPU smoke test
+training/       pinned training packages, the Colab notebook, the CPU smoke test
 bench/plans/    frozen wave plans
 bench/splits/   frozen dataset splits
 bench/labels/   ground truth (gitignored; the answer key)
