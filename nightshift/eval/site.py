@@ -126,7 +126,8 @@ def index(results: dict[str, Any], meta: dict[str, Any]) -> str:
         srows = "".join(f"<tr><td><b>{esc(name)}</b></td><td class=num>{pct(r['service'])}</td>"
                         f"<td class=num>{pct(r['both'])}</td></tr>" for name, r in same["systems"].items())
         same_html = (f"<h2>Same {same['incidents']} incidents for every system</h2>"
-                     "<p class=muted>A trained model is scored only on incidents it never trained on, so its row above covers fewer of them. This table "
+                     "<p class=muted>A trained model is scored only on incidents it never trained on, so its row "
+                     "above covers fewer of them. This table "
                      "compares like with like.</p><table><tr><th>System</th><th>Root-cause service</th>"
                      f"<th>Service + mechanism</th></tr>{srows}</table>")
     body = f"""
