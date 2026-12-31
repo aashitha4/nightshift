@@ -28,6 +28,10 @@ on:
       episodes:
         description: "optional, with regrade_run: rerun only these incidents (comma list) and replace their stored runs"
         default: ""
+      publish:
+        description: "put the results on the public site (off for trials on some incidents)"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -205,7 +209,7 @@ jobs:
 
   deploy:
     needs: report
-    if: ${{ !cancelled() && needs.report.result == 'success' }}
+    if: ${{ !cancelled() && needs.report.result == 'success' && inputs.publish }}
     runs-on: ubuntu-latest
     permissions:
       pages: write

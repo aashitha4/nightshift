@@ -6,7 +6,9 @@ Bundles keep every error span and every span of 1 s or more (from wave 2), but o
   * error origin: in each trace, an error span none of whose children errored is where the error started;
   * slow operations: median duration per (service, operation, kind), baseline vs incident window. For a slow
     client call whose callee's server span is in the sample, the time outside the callee (network, queueing,
-    connection setup) is reported separately: a slow call with a fast callee points at the path, not the callee.
+    connection setup) is reported separately: a slow call with a fast callee points at the path, not the callee;
+  * path delays: the same outside time, added up over every caller and callee pair, names the one service whose
+    calls all lose time on the way. One slow operation cannot show that; it takes the comparison between pairs.
 """
 
 from __future__ import annotations
@@ -103,3 +105,60 @@ def slow_operations(spans: Iterable[Row], now: datetime, *, incident_s: float = 
                                        "incident_s": incident_s})))
     found.sort(key=lambda de: (-de[0], de[1].service, de[1].data["operation"]))
     return [e for _, e in found[:limit]]
+
+
+def path_delays(spans: Iterable[Row], now: datetime, *, incident_s: float = 180, baseline_gap_s: float = 360,
+                min_delay_ms: float = 100, factor: float = 5.0, limit: int = 3,
+                query: dict[str, Any] | None = None) -> list[Evidence]:
+    """Services whose calls lose time between the caller's span and the callee's: the network, or a process too busy
+    or paused to pick the call up. A delayed pair could be the fault of either end, so each is put down to the end
+    that explains the most delayed pairs and the fewest normal ones."""
+    end = now.timestamp() * 1e6
+    cut_b, cut_i = end - baseline_gap_s * 1e6, end - incident_s * 1e6
+    spans = [s for s in spans if s["start_us"] <= end]
+    by_id = {s["span_id"]: s for s in spans}
+    base: dict[tuple[str, str], list[float]] = defaultdict(list)
+    inc: dict[tuple[str, str], list[tuple[float, float]]] = defaultdict(list)
+    for s in spans:
+        call = by_id.get(s["parent_span_id"] or "")
+        if s["kind"] != "server" or call is None or call["kind"] != "client" or call["service"] == s["service"]:
+            continue
+        outside = (call["duration_us"] - s["duration_us"]) / 1000
+        if outside < 0 or call["service"] in USERS:
+            continue                        # the caller gave up before the callee finished, or it is the user's network
+        pair = (call["service"], s["service"])
+        if call["start_us"] <= cut_b:
+            base[pair].append(outside)
+        elif call["start_us"] > cut_i:
+            inc[pair].append((outside, s["duration_us"] / 1000))
+    delayed, normal = set(), set()
+    for pair, rows in inc.items():
+        lost = median(o for o, _ in rows)
+        is_slow = lost >= min_delay_ms and lost >= factor * (median(base[pair]) if base[pair] else 0)
+        (delayed if is_slow else normal).add(pair)
+    out = []
+
+    def fit(svc: str, left: set[tuple[str, str]]) -> tuple[int, int, int, str]:
+        mine = [p for p in left if svc in p]
+        return (len(mine) - sum(svc in p for p in normal), sum(p[1] == svc for p in mine),
+                sum(len(inc[p]) for p in mine), svc)
+
+    while delayed and len(out) < limit:
+        svc = max(fit(x, delayed) for x in {x for p in delayed for x in p})[-1]
+        mine = sorted(p for p in delayed if svc in p)
+        delayed -= set(mine)
+        rows = [r for p in mine for r in inc[p]]
+        before = [o for p in mine for o in base[p]]
+        lost, own = median(o for o, _ in rows), median(d for _, d in rows)
+        peers = sorted({x for p in mine for x in p} - {svc})
+        was = f" (was {median(before):.0f} ms)" if before else ""
+        out.append(Evidence("traces", svc, "path_delay",
+                            f"calls between {svc} and {', '.join(peers)} lose {lost:.0f} ms on the way{was}: time that "
+                            f"neither side's own work accounts for, as when {svc}'s network is slow or its process "
+                            f"is paused ({len(rows)} call{'s' * (len(rows) != 1)} measured)",
+                            {"lost_ms": round(lost, 1),
+                             "baseline_lost_ms": round(median(before), 1) if before else None,
+                             "answering_ms": round(own, 1), "peers": peers, "samples": len(rows),
+                             "baseline_samples": len(before)},
+                            {**(query or {}), "analyzer": "path_delays", "incident_s": incident_s}))
+    return out

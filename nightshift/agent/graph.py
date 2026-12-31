@@ -57,6 +57,9 @@ SYSTEM = (
     "Cite only ids you were given. Escalate when the facts do not point to one service.")
 
 
+PATH_DELAY_SCORE = 15.0                         # set on training incidents only
+
+
 def _merge(a: dict, b: dict) -> dict:
     return {**a, **b}
 
@@ -158,7 +161,9 @@ def traces_specialist(run: Run, state: State) -> dict[str, Any]:
         ratio = (d.get("incident_ms") or 0) / max(d.get("baseline_ms") or 1, 1)
         slow[d.get("callee") or e["service"]] = max(slow[d.get("callee") or e["service"]], ratio)
     return {"evidence": _evidence(cp), "findings": [{"specialist": "traces", "error_origin_share": dict(scores),
-                                                     "slowdown": dict(slow)}]}
+                                                     "slowdown": dict(slow),
+                                                     "path_delay": {e["service"]: e["data"]["lost_ms"]
+                                                                    for e in cp.get("path_delays", [])}}]}
 
 
 def logs_specialist(run: Run, state: State) -> dict[str, Any]:
@@ -191,11 +196,13 @@ def judge(run: Run, state: State) -> dict[str, Any]:
         row = {"service": s, "z": round(z.get(s, 0.0), 1), "no_anomalous_callee": s in deepest,
                "error_origin_share": round(f.get("traces", {}).get("error_origin_share", {}).get(s, 0.0), 2),
                "slowdown_x": round(f.get("traces", {}).get("slowdown", {}).get(s, 0.0), 1),
+               "path_delay_ms": round(f.get("traces", {}).get("path_delay", {}).get(s, 0.0)),
                "new_log_templates": f.get("logs", {}).get("new_templates", {}).get(s, 0),
                "k8s_events": f.get("changes", {}).get("events", {}).get(s, 0),
                "pagerank": round(rank.get(s, 0.0), 3)}
         row["score"] = round(min(row["z"], 50) / 10 + 2 * row["no_anomalous_callee"] + 3 * row["error_origin_share"]
                              + min(row["slowdown_x"], 20) / 5 + min(row["new_log_templates"], 3)
+                             + PATH_DELAY_SCORE * (row["path_delay_ms"] > 0)
                              + min(row["k8s_events"], 2) + 10 * row["pagerank"], 2)
         if row["score"] > 0.5:
             rows.append(row)
@@ -219,8 +226,8 @@ def _facts(items: list[dict[str, Any]]) -> str:
 
 
 def _table(rows: list[dict[str, Any]]) -> str:
-    cols = ["service", "z", "no_anomalous_callee", "error_origin_share", "slowdown_x", "new_log_templates",
-            "k8s_events", "pagerank"]
+    cols = ["service", "z", "no_anomalous_callee", "error_origin_share", "slowdown_x", "path_delay_ms",
+            "new_log_templates", "k8s_events", "pagerank"]
     return "\n".join([" | ".join(cols)] + [" | ".join(str(r[c]) for c in cols) for r in rows])
 
 

@@ -22,7 +22,7 @@ import yaml
 
 from ..analyzers.logs import log_patterns
 from ..analyzers.red import first_anomaly_order, metric_anomalies
-from ..analyzers.traces import error_origins, slow_operations
+from ..analyzers.traces import error_origins, path_delays, slow_operations
 from ..bench.exporters import MetricSpec, topology
 from ..evidence import Evidence
 from .source import Row, SourceUnavailableError, TelemetrySource
@@ -202,17 +202,20 @@ class ObsTools:
         return {**out, "order": order.as_dict() if order else None}
 
     def trace_critical_path(self, service: str | None = None, minutes: int = 15) -> dict[str, Any]:
-        """Where error chains start, and which operations got slower than in the baseline (with how much of a
-        slow call's time is spent inside the callee)."""
+        """Where error chains start, which operations got slower than in the baseline (with how much of a slow
+        call's time is spent inside the callee), and whose calls lose time on the way between services."""
         start, now = self._window(minutes)
         spans = self.source.spans(start, now)
         q = {"tool": "trace_critical_path", "service": service, "minutes": minutes}
         origins = error_origins(spans, now, query=q)
         slow = slow_operations(spans, now, query=q)
+        delays = path_delays(spans, now, query=q)
         if service is not None:
             origins = [e for e in origins if e.service == service]
             slow = [e for e in slow if e.service == service or e.data.get("callee") == service]
-        return {"error_origins": [e.as_dict() for e in origins], "slow_operations": [e.as_dict() for e in slow]}
+            delays = [e for e in delays if e.service == service or service in e.data["peers"]]
+        return {"error_origins": [e.as_dict() for e in origins], "slow_operations": [e.as_dict() for e in slow],
+                "path_delays": [e.as_dict() for e in delays]}
 
     def log_patterns(self, service: str | None = None, min_severity: str = "WARN", minutes: int = 15) -> list[Any]:
         """Log templates (variable parts masked) that are new, or far more frequent, in the last minutes."""

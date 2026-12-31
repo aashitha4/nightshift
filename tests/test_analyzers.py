@@ -6,7 +6,7 @@ import pytest
 from nightshift.analyzers.logs import log_patterns, template
 from nightshift.analyzers.red import first_anomaly_order, metric_anomalies
 from nightshift.analyzers.stats import change_point, robust_shift
-from nightshift.analyzers.traces import error_origins, slow_operations
+from nightshift.analyzers.traces import error_origins, path_delays, slow_operations
 from nightshift.evidence import Evidence, Signer, collect
 from nightshift.replay.tools import runbooks
 
@@ -167,6 +167,37 @@ def test_slow_operations_split_time_inside_and_outside_the_callee():
     assert client.data["callee"] == "shipping" and client.data["callee_server_ms"] == 5000
     assert client.data["outside_callee_ms"] == 5 and "inside the callee" in client.claim
     assert any(e.service == "shipping" and e.data["kind"] == "server" for e in found)
+
+
+def calls(tag, caller, callee, ago, on_the_way, own, n=3):
+    out = []
+    for i in range(n):
+        k = f"{tag}{caller}{callee}{i}"
+        out += [span(k, None, caller, "Get", "client", ago + i, own + on_the_way, trace=k),
+                span(k + "s", k, callee, "Get", "server", ago + i, own, trace=k)]
+    return out
+
+
+def test_path_delays_name_the_service_whose_calls_all_lose_time():
+    before = [x for a, b in (("frontend", "currency"), ("checkout", "currency"), ("frontend", "ad"), ("cart", "ad"))
+              for x in calls("b", a, b, 900, 2, 5)]
+    # every call to currency is delayed; its callers' other calls are not
+    slow_network = [*calls("i", "frontend", "currency", 60, 300, 5), *calls("i", "checkout", "currency", 60, 302, 5),
+                    *calls("i", "frontend", "ad", 60, 2, 5)]
+    [e] = path_delays(before + slow_network, NOW)
+    assert e.service == "currency" and e.data["peers"] == ["checkout", "frontend"]
+    assert 300 <= e.data["lost_ms"] <= 302 and e.data["baseline_lost_ms"] == 2 and e.data["samples"] == 6
+    # the calls frontend makes are all delayed: frontend is the common end, not each of the services it calls
+    [e] = path_delays(before + calls("i", "frontend", "currency", 60, 300, 5) + calls("i", "frontend", "ad", 60, 300, 5)
+                      + calls("i", "checkout", "currency", 60, 2, 5) + calls("i", "cart", "ad", 60, 2, 5), NOW)
+    assert e.service == "frontend" and e.data["peers"] == ["ad", "currency"]
+
+
+def test_path_delays_stay_quiet_when_the_service_itself_is_slow_or_the_caller_gave_up():
+    before = calls("b", "frontend", "currency", 900, 2, 5)
+    assert path_delays(before + calls("i", "frontend", "currency", 60, 3, 5000), NOW) == []
+    assert path_delays(before + calls("i", "frontend", "currency", 60, -2000, 5000), NOW) == []
+    assert path_delays(before + calls("i", "load-generator", "frontend", 60, 900, 5), NOW) == []
 
 
 # ---------------------------------------------------------------- runbooks
