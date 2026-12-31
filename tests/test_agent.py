@@ -226,3 +226,13 @@ def test_statistics():
     lo, hi = wilson(7, 14)
     assert 0.26 < lo < 0.28 and 0.72 < hi < 0.74
     assert mcnemar_exact(0, 0) == 1.0 and mcnemar_exact(0, 6) == 0.0312 and mcnemar_exact(3, 3) == 1.0
+
+
+def test_a_fact_found_twice_is_shown_once_under_the_id_the_model_saw_first():
+    from nightshift.agent.graph import _digest
+    fact = {"service": "cart", "kind": "traces", "claim": "cart got slower", "sig": "s"}
+    first, again = {**fact, "id": "ev:traces:cart:slow:z"}, {**fact, "id": "ev:traces:cart:slow:a"}
+    other = {**fact, "id": "ev:traces:cart:slow:b", "claim": "cart lost memory"}
+    unsigned = {**fact, "id": "ev:traces:cart:slow:c", "claim": "made up", "sig": None}
+    shown = _digest({"evidence": {e["id"]: e for e in (first, again, other, unsigned)}}, ["cart"], 10)
+    assert [e["id"] for e in shown] == [other["id"], first["id"]]

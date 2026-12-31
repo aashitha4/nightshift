@@ -214,8 +214,14 @@ def judge(run: Run, state: State) -> dict[str, Any]:
 
 
 def _digest(state: State, services: list[str] | None, limit: int) -> list[dict[str, Any]]:
-    """The facts to show the model: those about the given services first, then the rest; config events last."""
-    ev = [e for e in state.get("evidence", {}).values() if isinstance(e.get("sig"), str)]
+    """The facts to show the model: those about the given services first, then the rest; config events last. The same
+    fact found again by a later, narrower tool call has another id; only the first is shown, since repeats would use
+    up the limit and earlier answers cite the first."""
+    seen: dict[tuple[str, str], dict[str, Any]] = {}
+    for e in state.get("evidence", {}).values():
+        if isinstance(e.get("sig"), str):
+            seen.setdefault((e["service"], e["claim"]), e)
+    ev = list(seen.values())
     pri = {s: i for i, s in enumerate(services or [])}
     ev.sort(key=lambda e: (pri.get(e["service"], 99), e["kind"] == "changes", e["id"]))
     return ev[:limit]
