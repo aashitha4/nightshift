@@ -57,8 +57,8 @@ interface** · **grade outcomes, not transcripts** · **escalation is a valid an
 | Leakage | **0** fault names or traces of the injection mechanism in any bundle or any tool output |
 | Analyzers on the 14 real incidents (replayed at the moment of the alert) | true root cause is the most anomalous service in **7/14** and in the top 3 in **13/14**; 116 citable facts |
 | obs-mcp conformance (CI, real HTTP) | the same 17 tool calls give identical answers live and replayed; a tenant probing another tenant's services through every tool gets **zero rows** |
-| Agent on base Qwen3-4B vs classic RCA (217 incidents, [eval run](https://github.com/aashitha4/nightshift/actions/runs/52700442004)) | root-cause service right in **67%** of incidents vs 41% for PageRank and 35% for the most anomalous service (McNemar p < 0.001); **61%** on the held-out test split, **50%** on fault families it never saw in development; every cited id verified |
-
+| Agent on base Qwen3-4B vs classic RCA (217 incidents, [eval run](https://github.com/aashitha4/nightshift/actions/runs/52926751682)) | root-cause service right in **69%** of incidents vs 41% for PageRank and 35% for the most anomalous service (McNemar p < 0.001); **63%** on the held-out test split, **57%** on fault families it never saw in development; every cited id verified |
+| Fine-tuned Qwen3-4B vs the base model (the 81 incidents outside the training split, same code and evidence) | right service **78% vs 67%** (9 fixed, 0 broken, p = 0.004); right service and failure type **35% vs 20%** (p = 0.008). Not significant on unseen fault families alone |
 | Live closed loop, model on the same runner (3 chosen faults) | **2 of 3 fixed by the agent alone**: right service, rollback allowed by policy, SLOs clean about 4 minutes after the write. On the third it blamed the wrong service, so its rollback had nothing to undo ([run](https://github.com/aashitha4/nightshift/actions/runs/51789929031)) |
 | Nightly live closed loop, random faults (4 nights, 12 faults) | 11 raised an alert; right service in **7 of 11**, **6 of 11 fixed** with no person involved |
 | Agent under failures (12 recorded incidents × 11 scenarios, 60 real process kills or repeat deliveries) | **132/132** runs finished, **0 duplicate writes** ([run](https://github.com/aashitha4/nightshift/actions/runs/51793486294)) |
@@ -168,6 +168,7 @@ Each has an id it can cite, the query that produced it, and a signature bound to
 | First-anomaly order | Anomalous services in onset order, and those with no anomalous callee (where a chain of symptoms bottoms out) | `nightshift/analyzers/red.py` |
 | Log templates | Masks ids, numbers, addresses and durations; flags WARN+ templates that are new or 5× more frequent | `nightshift/analyzers/logs.py` |
 | Traces | Where error chains start (traffic sources excluded), and which operations got slower, split into time inside and outside the callee | `nightshift/analyzers/traces.py` |
+| Path delays | Time that calls between two services lose on the way: the caller's span minus the callee's, against the same pair before the incident, pinned on the service that explains most of the delayed pairs. This separates a slow network from a slow service | `nightshift/analyzers/traces.py` |
 | Runbooks | Generic per-service runbooks; a test checks they never name a fault | `nightshift/replay/runbooks.yaml` |
 | Evidence | `ev:` ids, HMAC-SHA256 signatures per tenant, a per-tenant ledger for the judge | `nightshift/evidence.py` |
 | Auth | A local OAuth client-credentials issuer (RS256 JWTs, RFC 8414 metadata, JWKS); the server checks signature, issuer, audience, expiry and tenant and publishes protected-resource metadata | `nightshift/obsmcp/tokens.py` |
@@ -195,7 +196,7 @@ nightshift mcp serve --bundles bench/out              # http://127.0.0.1:8765/mc
 |---|---|
 | Triage | Reads the alert and the service graph |
 | Specialists | Four in parallel, each calling obs-mcp: anomalies, error origins and slow operations, new log templates, Kubernetes events |
-| Judge (code) | Rejects anything that isn't signed evidence, then scores candidate services from the specialists' findings (z-score, deepest anomalous service, error-origin share, slowdown, new log templates, events, PageRank) |
+| Judge (code) | Rejects anything that isn't signed evidence, then scores candidate services from the specialists' findings (z-score, deepest anomalous service, error-origin share, slowdown, path delay, new log templates, events, PageRank) |
 | Hypothesize (LLM) | Up to three root-cause hypotheses, each with the evidence ids behind it, and the one service to probe next |
 | Probe | Looks deeper at that service: its error origins and slow calls, its logs down to INFO, its runbook |
 | Diagnose (LLM) | The verdict: service, mechanism, 1–6 cited ids, a confidence, and a decision (`root_cause` or `escalate`) |
@@ -223,43 +224,59 @@ run are published as Incident Theater: **https://aashitha4.github.io/nightshift/
 | B0 | Rule baseline: the most anomalous service by robust z-score |
 | B1 | Classic RCA: personalized PageRank on the anomaly-weighted call graph (the MonitorRank / MicroRCA family) |
 | B2 | Base Qwen3-4B in the full agent, no tuning |
+| S1 | The same agent with the [fine-tuned adapter](#training-the-small-model), scored only outside the training split |
 
 Results on all 217 alerting incidents of waves 1 and 2, one trial each
-([eval run](https://github.com/aashitha4/nightshift/actions/runs/52700442004), replays on the site):
+([eval run](https://github.com/aashitha4/nightshift/actions/runs/52926751682), replays on the site):
 
 | System | Root-cause service (95% CI) | Service + mechanism | Top 3 | Evidence precision | Tokens / incident | Wall time p50 (CPU) |
 |---|---|---|---|---|---|---|
 | B0 most anomalous service | 35% (29–42%) | n/a | 54% | 100% | 0 | 0.05 s |
 | B1 PageRank RCA | 41% (34–47%) | n/a | 58% | 100% | 0 | 0.06 s |
-| **B2 base Qwen3-4B, full agent** | **67% (60–73%)** | 27% | 82% | 100% | 3,498 | 179 s |
+| **B2 base Qwen3-4B, full agent** | **69% (63–75%)** | 33% | 84% | 100% | 3,429 | 155 s |
 
-By split (incidents in brackets). Apart from three wave-1 incidents, nothing in the test split was looked at
-while building the agent:
+By split (incidents in brackets). Three wave-1 test incidents were looked at while building the agent. Since then, evidence
+and scores have been tuned on training incidents only:
 
 | System | train (136) | validation (14) | test (67) | test: seen faults (18) | test: unseen fault (19) | test: unseen family (30) |
 |---|---|---|---|---|---|---|
 | B0 | 36% | 50% | 30% | 50% | 16% | 27% |
 | B1 | 43% | 50% | 34% | 56% | 37% | 20% |
-| **B2** | **68%** | **79%** | **61% (49–72%)** | **78%** | **63%** | **50% (33–67%)** |
+| **B2** | **71%** | **86%** | **63% (51–73%)** | **78%** | **58%** | **57% (39–73%)** |
+| **S1** | not scored | **93%** | **75% (63–84%)** | **94%** | **74%** | **63% (46–78%)** |
 
-**Correction.** These numbers replace an [earlier run](https://github.com/aashitha4/nightshift/actions/runs/51242148022) that reported 68% overall, 63% on test and 53% on unseen
-families. In all 57 network-fault incidents the evidence had included a Kubernetes event written by the fault
-injector, `PodNetworkChaos/<pod>`, which names the broken pod. The filter covered spans, logs and metrics but not
-events. It now covers events when recording, replaying and running live, and those 57 incidents were run again:
-right answers went from 32 to 29. The other 160 runs never contained such an event and were kept.
+**Correction.** The [first run](https://github.com/aashitha4/nightshift/actions/runs/51242148022) on these incidents
+reported 68% overall, 63% on test and 53% on unseen families. In all 57 network-fault incidents the evidence had
+included a Kubernetes event written by the fault injector, `PodNetworkChaos/<pod>`, which names the broken pod. The
+filter covered spans, logs and metrics but not events. It now covers events when recording, replaying and running
+live. Without the leak the same agent got [67%, 61% and 50%](https://github.com/aashitha4/nightshift/actions/runs/52700442004).
+
+**What the path-delay fact changed.** The base model almost never told a slow network from a slow service. The traces
+hold the difference, so an analyzer now states it. It was designed on training incidents, checked on all 136 of them,
+then frozen and run once per model on the other 81. Same model, old evidence against new:
+
+| Base Qwen3-4B | Incidents | Service: before | Service: after | Service and type: before | Service and type: after |
+|---|---|---|---|---|---|
+| Training, network delay | 20 | 10 | 14 | 1 | 12 |
+| Training, everything else | 116 | 83 | 82 | 44 | 44 |
+| Held out, network delay | 14 | 11 | 11 | 1 | 4 |
+| Held out, everything else | 67 | 41 | 43 | 13 | 12 |
+
+On held-out incidents alone the base model's change is within noise (service 52 to 54, p = 0.73; service and type 14 to
+16, p = 0.69). The fine-tuned model makes far better use of the same fact, see
+[Training the small model](#training-the-small-model).
 
 How to read it:
 
-- The agent beats PageRank on 63 incidents and loses on 6 (exact McNemar p < 0.001, paired by incident). On the
+- The base-model agent beats PageRank on 67 incidents and loses on 5 (exact McNemar p < 0.001, paired by incident). On the
   14 wave-1 incidents alone the same lead was not significant; the larger wave settles it.
 - The lead is widest where the loudest symptom is not the cause. Database lock contention (70% vs 0% for both
-  baselines), a datastore out of memory (40% vs 0%), queue backlogs (85% vs 40%), error injection (71% vs 32%) and
-  network delay (62% vs 32%).
+  baselines), a datastore out of memory (30% vs 0%), queue backlogs (85% vs 40%), packet loss (48% vs 4%), network
+  delay (74% vs 32% for PageRank) and error injection (68% vs 32%).
 - Nobody wins where the cause is also the loudest service. CPU saturation, GC pressure and memory leaks
   are 89–100% for every system.
-- Weak spots: packet loss (35%, an unseen family; retransmits look like slowness everywhere downstream),
-  latency injection (35% for all three systems) and mechanisms (27%), where the base model still says
-  `error_injection` for most error-shaped incidents. Mechanisms are what training should fix first.
+- Weak spots of the base model: latency injection (40%, against 35% for the baselines), packet loss (48%, an unseen
+  family) and failure types (33%), where it still says `error_injection` for most incidents.
 - The agent rarely escalates (3% of incidents) and cites only ids that exist; 72% of its citations are about the
   service it blames, the rest about symptoms elsewhere.
 
@@ -360,8 +377,8 @@ Results with Qwen3-4B ([run](https://github.com/aashitha4/nightshift/actions/run
 
 ## Training the small model
 
-The base model finds the right service far more often than the right failure type. On the 136 training incidents it
-got both right in 45. It named network delay correctly once in 20, and slow responses, lock contention and
+The base model finds the right service far more often than the right failure type. When the training data was made, before
+the path-delay fact existed, it got both right in 45 of the 136 training incidents. It named network delay correctly once in 20, and slow responses, lock contention and
 garbage-collection pressure never. Training examples come from a larger open model, filtered against the sealed labels.
 
 1. **Sample.** Qwen3-30B-A3B works every training incident several times as the same agent, with the same tools and
@@ -393,7 +410,7 @@ incidents, 8 tries each):
 | **all** | **136** | **60%** | **28%** | **121** | **61** |
 
 - **The teacher is not better than the student.** Over the 150 training and validation incidents it named the right service in 62% of tries and
-  service plus type in 28%. The untrained 4B model got 69% and 33% on the same incidents. The two were not run alike
+  service plus type in 28%. The untrained 4B model got 69% and 33% on the same incidents and evidence. The two were not run alike
   (the teacher is compressed to 3 bits and samples at temperature 0.7 for variety; the student ran once at 0.2), but
   size alone did not help. What the filter adds is the label check, not a smarter model.
 - **Every network-delay example was written with the answer given**, so what the student learns there is how to argue
@@ -402,26 +419,29 @@ incidents, 8 tries each):
   incidents, so the validation loss that picks the checkpoint is a rough guide.
 
 **Result.** QLoRA on one T4 took 46 minutes; validation loss fell from 0.79 to 0.25. Scored on the 81 incidents outside
-the training split ([eval run](https://github.com/aashitha4/nightshift/actions/runs/52904391328)), same incidents and one trial for both models:
+the training split ([eval run](https://github.com/aashitha4/nightshift/actions/runs/52926751682)), same incidents, same evidence and one trial for both models:
 
 | | Incidents | Service: base | Service: trained | Service and type: base | Service and type: trained |
 |---|---|---|---|---|---|
-| Validation | 14 | 79% | 93% | 36% | 43% |
-| Test: seen faults | 18 | 78% | 94% | 28% | 50% |
-| Test: unseen fault | 19 | 63% | 58% | 21% | 5% |
-| Test: unseen family | 30 | 50% | 53% | 0% | 0% |
-| **All held out** | **81** | **64%** | **70%** | **17%** | **20%** |
+| Validation | 14 | 86% | 93% | 43% | 64% |
+| Test: seen faults | 18 | 78% | 94% | 22% | 61% |
+| Test: unseen fault | 19 | 58% | 74% | 32% | 42% |
+| Test: unseen family | 30 | 57% | 63% | 0% | 0% |
+| **All held out** | **81** | **67%** | **78%** | **20%** | **35%** |
 
-- **The gain is not statistically significant.** On the service, the trained model fixes 6 incidents and breaks 1
-  (exact McNemar p = 0.125). On service plus type it fixes 5 and breaks 3 (p = 0.73). On the 67 test incidents alone
-  the service result is 61% against 66% (p = 0.38).
-- **What it learned does not transfer to new faults.** The gains are on faults it had seen in training. On unseen
-  faults it is level or slightly worse, and neither model ever names the type of an unseen family.
-- **The mistakes changed, in a useful direction.** The base model answers `error_injection` on 57 of 81 incidents. The
-  trained one does so on 20 and recognizes slowness, but calls a slow network a slow service: 13 of 14
-  network-delay incidents are answered `latency_injection`. All its network-delay examples were hinted ones, one per
-  incident. Telling the two apart needs better evidence or better examples, not more passes over the same data.
-- Finished sentences carried over: 7 of 81 explanations end mid-sentence, down from 47.
+- **The trained model is better.** On the service it fixes 9 incidents and breaks none (exact McNemar p = 0.004). On
+  service plus type it fixes 15 and breaks 3 (p = 0.008). On the 67 test incidents alone the service result is 63%
+  against 75% (p = 0.008), and service plus type 15% against 28% (p = 0.035).
+- **It took training and evidence together.** With the evidence it was trained on, the same adapter
+  [scored 70% against 64%](https://github.com/aashitha4/nightshift/actions/runs/52904391328), which was not significant
+  (p = 0.125), and called 13 of 14 network delays a slow service. With the path-delay fact, which it never saw in
+  training, it names 10 of the 14 correctly; the base model names 4.
+- **These incidents have now been scored twice for the trained model.** The first result pointed at the network
+  confusion, although the base model showed it on training incidents too. The fix was designed on training incidents
+  only, but this is not a fully fresh test; a new wave of incidents would be.
+- **Fault families it never saw stay hard.** The service gain there (57% to 63%) is 2 incidents out of 30, well within
+  noise, and neither model ever names the type. Both tend to call packet loss a slow service, a slow network or an error.
+- Finished sentences carried over: 11 of 81 explanations end mid-sentence, against 47 for the base model.
 
 Test incidents cannot get in: sampling and building both read the frozen split and stop on anything else.
 
@@ -439,6 +459,11 @@ CPU (sample, build, train, convert, serve, let the agent use it), so mistakes sh
 
 Things the live runs taught, each now handled in code and covered by a test:
 
+- **Look for a missing fact before training on a confusion.** Neither model could tell a slow network from a slow
+  service, because no fact said where the time went. One analyzer took the trained model from 0 to 10 of 14 held-out
+  network delays without another training run.
+- **The same fact can arrive under two ids.** Different tools report the same finding, so 22% of the facts in the final
+  prompt were repeats. The model now sees each claim about a service once.
 - **Read the model's answers, not only its scores.** The injector-event leak passed every test and moved the headline by
   only one point. It showed up when a teacher answer cited "a PodNetworkChaos event" as evidence. The leak test had
   passed an empty event list; it now uses the events Chaos Mesh really writes.
