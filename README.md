@@ -40,7 +40,7 @@ interface** · **grade outcomes, not transcripts** · **escalation is a valid an
 | **Analyzers** | Robust z-scores on RED and saturation signals, change points, first-anomaly order on the call graph, log templates, trace error origins and slow operations | ✅ built |
 | **Agent** | LangGraph investigation: triage, parallel specialists (metrics, traces, logs, changes), a code-based judge, hypotheses, a probe, a verdict with guided decoding, a citation check; fallback, budgets, checkpoints, OpenTelemetry spans | ✅ built, runs on base Qwen3-4B |
 | **Remediation** | A rule-based policy engine, signed approvals, an executor that writes exactly once, and an SLO check that the system recovered; a nightly live closed loop | ✅ built |
-| **Model** | An open teacher model; rejection-sampling distillation into Qwen3-4B; then GRPO with rewards computed from the sealed labels | ✅ distillation pipeline tested end to end on Qwen3-0.6B, teacher data for all training incidents; the 4B training and GRPO not done yet |
+| **Model** | An open teacher model; rejection-sampling distillation into Qwen3-4B; then GRPO with rewards computed from the sealed labels | ✅ first distilled model trained, [released](https://github.com/aashitha4/nightshift/releases/tag/student-v1) and scored: a small gain that is not statistically significant (see [Training the small model](#training-the-small-model)); GRPO not done yet |
 | **Incident memory** | Hybrid retrieval over runbooks and postmortems (BM25 + dense + RRF + cross-encoder), with its own retrieval eval | not built yet |
 | **Evaluation** | Several systems (classic RCA baselines, a DSPy-optimized prompt baseline, the trained model), repeated trials, pass^k, confidence intervals, calibration, an unseen-fault-family split, red-team and resilience suites | ✅ runner, graders, two classic baselines, the unseen-family split and the resilience suite built; DSPy baseline, trained model, calibration and red-team suites not built yet |
 | **Serving** | vLLM vs llama.cpp, FP16/AWQ/GGUF, speculative decoding, an "incident storm" load test | not built yet |
@@ -400,6 +400,28 @@ incidents, 8 tries each):
   the cause from the facts, not something the teacher found.
 - The result is 418 training examples (prompt and answer pairs) from 214 runs, and 24 validation examples from only 4
   incidents, so the validation loss that picks the checkpoint is a rough guide.
+
+**Result.** QLoRA on one T4 took 46 minutes; validation loss fell from 0.79 to 0.25. Scored on the 81 incidents outside
+the training split ([eval run](https://github.com/aashitha4/nightshift/actions/runs/52904391328)), same incidents and one trial for both models:
+
+| | Incidents | Service: base | Service: trained | Service and type: base | Service and type: trained |
+|---|---|---|---|---|---|
+| Validation | 14 | 79% | 93% | 36% | 43% |
+| Test: seen faults | 18 | 78% | 94% | 28% | 50% |
+| Test: unseen fault | 19 | 63% | 58% | 21% | 5% |
+| Test: unseen family | 30 | 50% | 53% | 0% | 0% |
+| **All held out** | **81** | **64%** | **70%** | **17%** | **20%** |
+
+- **The gain is not statistically significant.** On the service, the trained model fixes 6 incidents and breaks 1
+  (exact McNemar p = 0.125). On service plus type it fixes 5 and breaks 3 (p = 0.73). On the 67 test incidents alone
+  the service result is 61% against 66% (p = 0.38).
+- **What it learned does not transfer to new faults.** The gains are on faults it had seen in training. On unseen
+  faults it is level or slightly worse, and neither model ever names the type of an unseen family.
+- **The mistakes changed, in a useful direction.** The base model answers `error_injection` on 57 of 81 incidents. The
+  trained one does so on 20 and recognizes slowness, but calls a slow network a slow service: 13 of 14
+  network-delay incidents are answered `latency_injection`. All its network-delay examples were hinted ones, one per
+  incident. Telling the two apart needs better evidence or better examples, not more passes over the same data.
+- Finished sentences carried over: 7 of 81 explanations end mid-sentence, down from 47.
 
 Test incidents cannot get in: sampling and building both read the frozen split and stop on anything else.
 

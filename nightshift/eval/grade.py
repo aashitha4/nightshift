@@ -169,6 +169,23 @@ def by_split(rs: list[dict[str, Any]], labels: dict[str, dict[str, Any]]) -> dic
     return out
 
 
+def same_incidents(results: dict[str, Any]) -> dict[str, Any] | None:
+    """Every system on the incidents all of them ran, when some ran fewer (a trained model is scored only on
+    incidents it never trained on). Their headline rows cannot be compared; these can."""
+    names = list(results["systems"])
+    shared = [e for e in results["episodes"] if all(n in e["systems"] for n in names)]
+    if not shared or len(shared) == len(results["episodes"]):
+        return None
+    n = len(shared)
+    rows = {}
+    for name in names:
+        mine = [e["systems"][name] for e in shared]
+        has_mech = results["systems"][name]["service_mechanism_acc"] is not None
+        rows[name] = {"service": sum(m["trials_ok"] / m["trials"] for m in mine) / n,
+                      "both": sum(m["mechanism_ok"] for m in mine) / n if has_mech else None}
+    return {"incidents": n, "systems": rows}
+
+
 def markdown(results: dict[str, Any]) -> str:
     rows = ["| System | Service acc. (95% CI) | Service + mechanism | Top-3 | Evidence precision | "
             "Tokens / incident | Wall p50 |", "|---|---|---|---|---|---|---|"]
@@ -182,6 +199,12 @@ def markdown(results: dict[str, Any]) -> str:
     n = max((s["episodes"] for s in results["systems"].values()), default=0)
     t = max((s["trials"] for s in results["systems"].values()), default=1)
     text = "\n".join(rows) + f"\n\n{n} incidents, {t} trial(s) each; accuracy is over all runs.\n"
+    if same := same_incidents(results):
+        text += (f"\nSame incidents for every system ({same['incidents']}; the rows above cover different sets):\n\n"
+                 "| System | Service acc. | Service + mechanism |\n|---|---|---|\n")
+        for name, r in same["systems"].items():
+            both = "n/a" if r["both"] is None else f"{r['both']:.0%}"
+            text += f"| {name} | {r['service']:.0%} | {both} |\n"
     groups = [g for g in SPLIT_ORDER if any(g in s.get("by_split", {}) for s in results["systems"].values())]
     if groups:
         head = "| System | " + " | ".join(groups) + " |"

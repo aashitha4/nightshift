@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .grade import SPLIT_ORDER
+from .grade import SPLIT_ORDER, same_incidents
 
 CSS = """
 :root{--surface-1:#fff;--surface-2:#f6f6f6;--text-primary:#191919;--text-secondary:#666;--rule:#e2e2e2;
@@ -121,6 +121,14 @@ def index(results: dict[str, Any], meta: dict[str, Any]) -> str:
                       "<p class=muted>Root-cause service accuracy, incidents in brackets. The test split holds out "
                       "whole failure families (unseen_family) and, in the largest families, whole faults "
                       "(unseen_fault).</p>")
+    same_html = ""
+    if same := same_incidents(results):
+        srows = "".join(f"<tr><td><b>{esc(name)}</b></td><td class=num>{pct(r['service'])}</td>"
+                        f"<td class=num>{pct(r['both'])}</td></tr>" for name, r in same["systems"].items())
+        same_html = (f"<h2>Same {same['incidents']} incidents for every system</h2>"
+                     "<p class=muted>A trained model is scored only on incidents it never trained on, so its row above covers fewer of them. This table "
+                     "compares like with like.</p><table><tr><th>System</th><th>Root-cause service</th>"
+                     f"<th>Service + mechanism</th></tr>{srows}</table>")
     body = f"""
 <h1>NightShift · Incident Theater</h1>
 <p class=lede>An on-call agent investigating real incidents recorded from the OpenTelemetry demo. Each incident was
@@ -134,6 +142,7 @@ system below used the same tools; the answers were graded against sealed labels 
 <p class=muted>Accuracy is over all runs; its 95% interval counts incidents, since trials of one incident are
 not independent. Evidence precision: the share of cited evidence ids that this run was served and whose signature
 verifies. Fallbacks: runs where the model was unavailable and the PageRank answer was used instead.</p>
+{same_html}
 {split_html}
 <h2>Paired comparisons</h2>
 <p class=muted>Paired by incident: an incident counts as solved when most of a system's trials named the right

@@ -134,3 +134,19 @@ def test_release_writes_card_manifest_and_splits_without_pushing(tmp_path, catal
     assert "| test | 1 |" in card and "netLoss" not in card and "w01-0000" not in card
     assert json.loads((tmp_path / "out" / "splits.json").read_text())["episodes"] == {"w01-0000": "test"}
     assert json.loads(frozen.read_text())["episodes"]["w01-0000"]["subset"] == "unseen_family"
+
+
+def test_a_system_scored_on_fewer_incidents_is_compared_on_the_shared_ones():
+    from nightshift.eval.grade import same_incidents
+
+    def ep(name, **ok):
+        return {"episode": name, "systems": {s: {"trials_ok": int(v), "trials": 1, "mechanism_ok": v}
+                                             for s, v in ok.items()}}
+    results = {"systems": {"B1": {"service_mechanism_acc": None}, "B2": {"service_mechanism_acc": 0.5},
+                           "S1": {"service_mechanism_acc": 1.0}},
+               "episodes": [ep("a", B1=True, B2=True), ep("b", B1=False, B2=False, S1=True),
+                            ep("c", B1=False, B2=True, S1=True)]}
+    assert same_incidents(results) == {"incidents": 2, "systems": {
+        "B1": {"service": 0.0, "both": None}, "B2": {"service": 0.5, "both": 0.5}, "S1": {"service": 1.0, "both": 1.0}}}
+    results["episodes"] = results["episodes"][1:]
+    assert same_incidents(results) is None                         # all systems ran the same incidents
